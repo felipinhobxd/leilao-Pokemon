@@ -43,45 +43,45 @@ export const ANNOUNCE_GRACE_MINUTES = finiteNumber(process.env.BOT_ANNOUNCE_GRAC
 export const ANNOUNCE_RULES_MINUTES_BEFORE = Number(process.env.BOT_RULES_MINUTES_BEFORE ?? 2);
 
 // Texto padrão original de 2026-09-25, atualizado pelas decisões de 2026-10-27.
-export const DEFAULT_RULES_MESSAGE = `ㅤ𓈒ㅤ📘 REGRAS DO LEILÃO 🗯️ ♡ ┈─╯
+export const DEFAULT_RULES_MESSAGE = `╭── 📘 *REGRAS DO LEILÃO* ୭ ࣪♡
+│ Nossa família de focas está pronta? 🦭
+┈─╯
 
-OLÁ, MINHA FAMÍLIA DE FOCAS! 🦭
+Nosso leilão acontece com a ajuda de um bot personalizado. Leiam as regras com atenção e, se surgir alguma dúvida, falem com este número ou com um dos ADMs! ♡
 
-Estamos testando um bot para facilitar a dinâmica dos nossos leilões! Ele registra os votos e mostra os arremates na hora, deixando tudo mais organizado. Ainda estamos em fase de testes, então pedimos um pouquinho de paciência! Tudo continua sendo preparado com muito amor e carinho para vocês. ♡
+→ As fotos e enquetes chegam em intervalos de aproximadamente *30 a 40 segundos*. Fiquem de olho! ;)
 
-→ As fotos e enquetes serão enviadas com um intervalo de aproximadamente 30 a 40 segundos cada. Fiquem de olho! ;)
+╭── 🗯️ *LANCES E ARREMATES* ୭ ࣪♡
 
-♡ 1. A última opção da enquete sempre será o ARREMATE, acompanhada da nossa foquinha (🦭). Ao clicar nela, a carta é sua, e o bot mostra o arremate na hora!
+♡ *1.* A última opção da enquete será sempre o *ARREMATE* 🦭. Ao selecioná-la, a carta é sua e o bot anuncia o resultado na hora!
 
-♡ 2. Se duas pessoas arrematarem juntas, vale o primeiro registro confirmado pelo bot. Caso haja alguma falha no registro, os ADMs vão conferir!
+♡ *2.* Se duas pessoas arrematarem quase ao mesmo tempo, vale o *primeiro registro confirmado pelo bot*. Se houver alguma falha, os ADMs vão conferir.
 
-♡ 3. Nos lances sem arremate, se você marcar um valor maior e depois mudar para um menor, sem que outra pessoa tenha dado lance, será considerado o maior valor selecionado. O bot registra todas as alterações e avisa sempre que alguém muda o voto! Isso não permite desfazer um arremate nem retirar um lance após o prazo de 1 minuto.
+♡ *3.* Nos lances sem arremate, se você selecionar um valor maior e depois mudar para um menor, sem que outra pessoa tenha dado lance, valerá o *maior valor selecionado*. O bot registra as mudanças e avisa quando alguém altera o voto. Isso não permite desfazer um arremate nem retirar um lance após o prazo de *1 minuto*.
 
-♡ 4. Os lances valem até o horário de encerramento anunciado para a fila. No dia seguinte, enviamos os relatórios no privado de cada um.
+♡ *4.* Os lances valem até o horário de encerramento anunciado para a fila. No dia seguinte, enviamos os relatórios no privado de cada participante.
 
-♡ 5. No brinde e no quiz, ganha quem marcar primeiro a única resposta correta, conforme o registro confirmado pelo bot. Não é necessário comprar ou arrematar uma carta para participar.
+♡ *5.* Os brindes vão para quem clicar primeiro, desde que tenha arrematado pelo menos uma carta no leilão. Caso contrário, o brinde passa para o próximo.
 
-╭── 💳 . ࣪ PAGAMENTOS ୭ ࣪♡
+╭── 💳 *PAGAMENTOS* ୭ ࣪♡
 
-♡ 6. Vocês têm até 10 dias para pagar. A data de vencimento será informada em cada leilão. Aceitamos PIX, OLX e cartão de crédito — consulte as taxas com a gente!
+♡ *6.* O prazo para pagar é de *até 10 dias*. A data de vencimento será informada em cada leilão. Aceitamos *PIX, OLX e cartão de crédito* — consultem as taxas com a gente!
 
-♡ 7. A falta de pagamento, sem justificativa ou retorno após 3 tentativas de contato, resultará em banimento e inclusão na blacklist global de grupos de TCG.
+♡ *7.* A falta de pagamento, sem justificativa ou resposta após *3 tentativas de contato*, resultará em banimento e inclusão na blacklist global de grupos de TCG.
 
-→ Teve algum problema ou imprevisto? Converse com a gente! Dúvidas sobre cobranças, lances, arremates, funcionamento do bot ou assuntos gerais do leilão devem ser encaminhadas ao ADM Murilo. ♡
+→ Aconteceu algum imprevisto? Conversem com a gente! Para dúvidas sobre cobranças, lances, arremates ou o funcionamento do bot, procurem o *ADM Murilo*. ♡
 
-╭── 📦 . ࣪ ENVIO E CAIXINHA ୭ ࣪♡
+╭── 📦 *ENVIO E CAIXINHA* ୭ ࣪♡
 
-♡ 8. FRETE GRÁTIS para compras acima de R$ 300 (Sul/Sudeste) ou R$ 450 (demais regiões).
+♡ *8.* *FRETE GRÁTIS* em compras acima de *R$ 300* para Sul e Sudeste ou *R$ 450* para as demais regiões.
 
-♡ 9. Guardamos suas cartas por até 1 mês. Depois disso, chamamos você para combinar se prefere estender o prazo ou pedir o envio.
+♡ *9.* Guardamos suas cartas por *tempo ilimitado*.
 
-♡ 10. Você pode pedir suas cartas a qualquer momento! Postamos em até 2 dias úteis após a solicitação e a confirmação dos pagamentos das cartas e do frete, quando houver.
+♡ *10.* Vocês podem pedir suas cartas a qualquer momento! Fazemos postagens nos dias *15 e 30* de cada mês. Se a data cair em um fim de semana ou surgir algum imprevisto, avisaremos a nova data de envio.
 
-Obrigada por fazerem parte da nossa família de focas e acompanharem essa novidade com a gente! Bons lances! 🦭♡ e
-
-⚠️ LANCE/ARREMATE É COMPROMISSO!
-
-Dê lances apenas se tiver CERTEZA de que poderá pagar. Você tem até 1 minuto após seu último lance comum aceito para retirá-lo, desde que o leilão ainda esteja aberto e dentro do horário anunciado. Depois desse minuto, a retirada não é permitida. ARREMATE é definitivo e não pode ser retirado! O bot registra tudo automaticamente, e desistências fora do prazo prejudicam nossa organização e os outros membros que também queriam a carta. ⚠️`;
+┈─╮
+Obrigada por fazerem parte da nossa família de focas. *Bons lances!* 🦭♡
+╰── ୭ ࣪♡`;
 
 /** Texto das regras: arquivo em bot/data/rules-message.json vence o default
  * (a operadora pode editar sem redeploy); ausente/corrompido = default. */

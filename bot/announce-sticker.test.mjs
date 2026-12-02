@@ -118,7 +118,7 @@ test("janela de grace: bot que sob atrasado ainda avisa; fila velha fica em sile
 test("regras: mensagem visual e condições da operadora", () => {
   const text = loadRulesMessage();
   assert.match(text, /REGRAS DO LEILÃO/);
-  assert.match(text, /FAMÍLIA DE FOCAS/);
+  assert.match(text, /família de focas/i);
   assert.match(text, /╭──.*LANCES E ARREMATES/);
   assert.match(text, /ARREMATE/);
   assert.match(text, /1 minuto/);

@@ -49,7 +49,7 @@ O painel local usa `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE
 
 Antes da abertura, o bot envia as [regras do leilão](bot/announce-sticker.mjs), depois a figurinha de anúncio, se configurada. O texto pode ser personalizado sem editar o código em `bot/data/rules-message.json`, no formato `{"text":"Sua mensagem"}`; reinicie o bot para carregar a alteração. O texto padrão é usado quando o arquivo não existe.
 
-> **Atenção à regra dos brindes:** a mensagem solicitada exige que o vencedor tenha arrematado uma carta. A função atual `claim_quick_poll_prize` ainda não verifica esse requisito. Alinhe a lógica do banco antes de anunciar essa condição como automática; até lá, os ADMs precisam conferir os vencedores.
+> **Brindes:** a condição de ter arrematado uma carta é conferida pelos ADMs. O bot registra o primeiro voto válido, mas não verifica automaticamente essa condição. Se a pessoa não for elegível, os ADMs conferem o próximo participante.
 
 ## 🧪 Verificações e ajuda
 

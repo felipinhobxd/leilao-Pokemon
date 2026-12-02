@@ -14,7 +14,7 @@ O painel roda em Next.js/Vercel, o Supabase guarda os dados, e um bot Node.js/Ba
 
 Dê dois cliques em **`Iniciar Leilao Pokemon.bat`** na pasta do projeto. Ele inicia o bot e abre o [painel](https://leilaopokemon.vercel.app) depois de confirmar a conexão com o WhatsApp. Mantenha a janela aberta; **Ctrl+C** encerra o processo iniciado por ela.
 
-No terminal, a alternativa é `npm run start:bot`, quando disponível na sua cópia, ou `npm run start` para iniciar o conjunto completo. Se uma instância antiga já estiver usando a sessão, encerre-a antes de iniciar outra. **Nunca rode dois bots com a mesma sessão.**
+No terminal, execute `npm run start` na raiz para iniciar o conjunto completo. Se uma instância antiga já estiver usando a sessão, encerre-a antes de iniciar outra. **Nunca rode dois bots com a mesma sessão.**
 
 Para conectar um telefone novo, abra **Central WhatsApp** no painel e leia o QR em *WhatsApp → Aparelhos conectados → Conectar aparelho*.
 

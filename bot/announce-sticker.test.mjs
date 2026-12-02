@@ -115,16 +115,17 @@ test("janela de grace: bot que sob atrasado ainda avisa; fila velha fica em sile
   assert.ok(ANNOUNCE_MINUTES_BEFORE >= 0, "janela anterior precisa ser >= 0");
 });
 
-test("regras: mensagem padrao da operadora carrega integra", () => {
+test("regras: mensagem visual e condições da operadora", () => {
   const text = loadRulesMessage();
-  assert.ok(text.includes("REGRAS DO LEILAO") || text.includes("REGRAS DO LEILÃO"), "titulo presente");
-  assert.ok(text.includes("FAMILIA DE FOCAS") || text.includes("FAMÍLIA DE FOCAS"));
-  assert.ok(text.includes("ARREMATE"));
-  assert.ok(text.includes("1 minuto"));
-  assert.ok(text.includes("Não é necessário comprar ou arrematar"));
-  assert.ok(text.includes("ARREMATE é definitivo e não pode ser retirado"));
-  assert.ok(!text.includes("é obrigatório ter arrematado"));
-  assert.ok(text.includes("LANCE/ARREMATE E COMPROMISSO") || text.includes("LANCE/ARREMATE É COMPROMISSO"));
+  assert.match(text, /REGRAS DO LEILÃO/);
+  assert.match(text, /família de focas/i);
+  assert.match(text, /╭──.*LANCES E ARREMATES/);
+  assert.match(text, /ARREMATE/);
+  assert.match(text, /1 minuto/);
+  assert.match(text, /obrigatório ter arrematado|tenha arrematado pelo menos uma carta/);
+  assert.match(text, /tempo ilimitado/);
+  assert.match(text, /dias \*15 e 30\*/);
+  assert.doesNotMatch(text, /ㅤ𓈒ㅤ/);
 });
 
 test("regras: arquivo de override vence o padrao", () => {
@@ -135,7 +136,7 @@ test("regras: arquivo de override vence o padrao", () => {
 test("regras: override corrompido cai no padrao (nunca quebra o anuncio)", () => {
   writeFileSync(join(dataDir, "rules-message.json"), "{isso nao e json", "utf8");
   const text = loadRulesMessage();
-  assert.ok(text.includes("REGRAS DO LEILAO") || text.includes("REGRAS DO LEILÃO"));
+  assert.ok(text.includes("REGRAS DO LEILÃO"));
 });
 
 test("regras: filas anunciadas persistem sem corromper o estado da figurinha", () => {

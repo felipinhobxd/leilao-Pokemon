@@ -79,3 +79,10 @@ Resposta e secret da enquete ficam server-side; authenticated perde SELECT diret
 `bot/resource-profile.mjs` detecta cgroup v1/v2 e seleciona automaticamente o perfil low-memory em limites de até 768 MiB. O operador pode forçar o perfil com `BOT_MEMORY_PROFILE=low`. O processo filho recebe limites de heap/semi-space; os caches voláteis de contatos, metadados de grupos, enriquecimento de identidade e mensagens de enquete têm limites menores. O cache de nomes usa o mesmo caminho limitado tanto para eventos de contato quanto para nomes vindos de mensagens.
 
 A fila persistente de votos, a proteção de finalização e os backups não são desativados nem têm seus limites reduzidos por esse perfil. O processo escreve métricas locais periódicas `[memória bot]` (RSS, heap, external e ArrayBuffers). O limite de heap do V8 não é um limite de RSS do contêiner; a disponibilidade com 512 MiB depende do volume real e deve ser verificada durante leilões e backups.
+
+
+## Armazenamento restrito — VPS Wispbyte (1 GiB)
+
+No perfil low-memory, o logger local retém 2 dias por padrão e o backup no disco mantém apenas 1 cópia local. A cópia confirmada no Supabase Storage mantém retenção independente e é a recuperação principal fora do VPS. As filas de votos pendentes e a sessão Baileys não são apagadas automaticamente por otimização de espaço. O checkout do Git e os diretórios `node_modules` também contam na quota; o comando de inicialização recomendado evita instalar dependências do Next.js na raiz, pois o painel está na Vercel.
+
+O limite de disco precisa ser medido no painel do provedor: `statfs` pode refletir o filesystem compartilhado do contêiner, não necessariamente a quota lógica do servidor.

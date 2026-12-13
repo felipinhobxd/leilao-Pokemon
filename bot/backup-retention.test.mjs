@@ -55,6 +55,7 @@ test('streamed cloud backup uploads gzip bytes and confirms their exact size', a
       for await (const chunk of body) chunks.push(Buffer.from(chunk));
       uploaded = Buffer.concat(chunks);
       assert.equal(options.contentType, 'application/gzip');
+      assert.equal(options.duplex, 'half', 'Node fetch requires duplex for streamed request bodies');
       return { error: null };
     },
     async list() { return { data: [{ name: 'backup-20261213-1200.json.gz' }] }; },

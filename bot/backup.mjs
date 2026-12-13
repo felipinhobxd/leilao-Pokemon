@@ -135,7 +135,8 @@ export async function runBusinessBackup(db, now = new Date()) {
   // replacement. This frees old copies before the temporary export consumes
   // disk, yet preserves one known-good local recovery point if the new export
   // fails or the cloud upload cannot be confirmed.
-  for (const stale of existing.slice(Math.max(0, keep - 1))) {
+  const preserveBeforeNew = Math.max(1, keep - 1);
+  for (const stale of existing.slice(preserveBeforeNew)) {
     try { rmSync(join(BACKUPS_DIR, stale), { force: true }); } catch { /* best effort */ }
   }
 

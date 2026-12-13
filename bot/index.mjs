@@ -784,8 +784,8 @@ async function logCurrentLeader(auctionId) {
   await printCurrentLeader(db, auctionId);
 }
 
-function logResolvedParticipant(participant, identity) {
-  if (!voteDebugEnabled) return;
+function logResolvedParticipant(message, participant, identity) {
+  if (!voteDebugEnabled || !voteDebugGroup || message?.key?.remoteJid !== voteDebugGroup) return;
   const aliases = uniqueUserJids(identity.aliases ?? []);
   const lid = aliases.find(isLidJid) || "—";
   const pn = aliases.find(isPhoneJid) || "—";
@@ -817,7 +817,7 @@ async function handlePollVote(dispatch, pollUpdate, originalMessageOverride, del
     }
     throw error;
   }
-  logResolvedParticipant(participant, identity);
+  logResolvedParticipant(message, participant, identity);
 
   const voterJid = identity.voterJid;
   const occurredAt = eventTime(pollUpdate.senderTimestampMs);

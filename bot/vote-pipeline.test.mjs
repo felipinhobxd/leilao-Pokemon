@@ -320,6 +320,6 @@ test('vote diagnostics expose the original processing error without changing ret
   const end = source.indexOf('const trackedGroupJids', start);
   const block = source.slice(start, end);
   assert.ok(start >= 0 && end > start, 'vote inbox wrapper is available');
-  assert.match(block, /falha no tratamento: \\${describeError\\(error, 500\\)\\}/);
-  assert.match(block, /error\\?\\.deferred \\? 'aguardando publicação'/);
+  assert.ok(block.includes('falha no tratamento: ${describeError(error, 500)}'));
+  assert.ok(block.includes("error?.deferred ? 'aguardando publicação'"));
 });

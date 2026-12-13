@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { backupRetention } from './numeric-config.mjs';
+import { resolveBotResourceProfile } from "./resource-profile.mjs";
 import { readBusinessBackup, compressBusinessBackup } from "../lib/business-backup.mjs";
 
 const here = join(fileURLToPath(new URL(".", import.meta.url)));
@@ -61,7 +62,8 @@ export async function runBusinessBackup(db, now = new Date()) {
   mkdirSync(BACKUPS_DIR, { recursive: true });
   const path = join(BACKUPS_DIR, `backup-${stamp}.json`);
   writeFileSync(path, payload, "utf8");
-  const keep = backupRetention(process.env.BOT_BACKUP_KEEP, 30);
+  const profile = resolveBotResourceProfile();
+  const keep = backupRetention(process.env.BOT_BACKUP_KEEP, profile.localBackupKeep);
   const files = readdirSync(BACKUPS_DIR)
     .filter(name => /^backup-\d{8}-\d{4}\.json$/.test(name))
     .sort()

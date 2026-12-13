@@ -613,13 +613,27 @@ async function sendDispatchInternal(claimedDispatch) {
     announcementJustSent = true;
   }
 
-  if (!dispatch.poll_sent_at || !dispatch.poll_message_json) {
+  const pollPending = !dispatch.poll_sent_at || !dispatch.poll_message_json;
+  if (pollPending) {
     // Foto primeiro, enquete depois: espera o atraso configurado APENAS
     // quando o anúncio acabou de sair nesta mesma execução — numa
     // retentativa (anúncio já enviado antes, enquete pendente) o envio é
     // imediato, sem queimar tempo de retry.
     if (announcementJustSent && POLL_AFTER_PHOTO_MS > 0) await sleep(POLL_AFTER_PHOTO_MS);
     checkCommonEnd();
+  }
+
+  // A enquete passa a ser votável assim que o WhatsApp a recebe. Abra o
+  // leilão ANTES do envio para que started_at nunca fique depois do horário
+  // real do primeiro voto (o SQL rejeitaria esse evento como stale_event).
+  // Também cobre o crash entre o envio da enquete e a atualização do dispatch:
+  // se o poll já existe mas a abertura não foi confirmada, abre na retentativa.
+  if (auction.status === "draft") {
+    await processCommand({ type: "AUCTION_OPEN", eventId: `wa-open:${dispatch.id}`, auctionId: auction.id });
+    auction.status = "open";
+  }
+
+  if (pollPending) {
     const poll = await sock.sendMessage(group.group_jid, {
       poll: {
         name: dispatch.poll_title,
@@ -647,9 +661,6 @@ async function sendDispatchInternal(claimedDispatch) {
     if (error) throw new Error(error.message);
   }
 
-  if (auction.status === "draft") {
-    await processCommand({ type: "AUCTION_OPEN", eventId: `wa-open:${dispatch.id}`, auctionId: auction.id });
-  }
   await syncPublicationProjection({ db, auctionId: auction.id, reportError: reportServiceError, values: {
     whatsapp_group_id: group.group_jid,
     poll_id: dispatch.poll_remote_message_id || dispatch.poll_message_id,

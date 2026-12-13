@@ -77,6 +77,12 @@ if [ ! -d node_modules/@whiskeysockets/baileys ] || [ ! -f node_modules/.wispbyt
 fi
 rm -rf /tmp/wispbyte-npm-cache
 /usr/local/bin/npm cache clean --force >/dev/null 2>&1 || true
+if command -v du >/dev/null 2>&1; then
+  echo "[disco] uso por pasta:"
+  for target in /home/container/.git /home/container/bot/node_modules /home/container/bot/sessao /home/container/bot/data /home/container/bot/backups /home/container/bot/logs; do
+    [ -e "$target" ] && du -sh "$target" 2>/dev/null || true
+  done
+fi
 exec /usr/local/bin/node --env-file=/home/container/.env service.mjs
 ```
 

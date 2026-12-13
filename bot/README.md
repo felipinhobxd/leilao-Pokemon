@@ -60,6 +60,30 @@ No perfil low-memory, os logs locais ficam por padrão limitados a 2 dias e o bo
 
 A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Não reduza os limites da caixa de votos nem desative backups para tentar caber na RAM: isso pode comprometer lances e recuperação de dados. O limite de heap não equivale ao limite total de RSS; 512 MiB continua sendo um ambiente apertado, e o log periódico `[memória bot]` deve ser conferido durante leilões e backups. O limite de disco também depende do tamanho do checkout Git, da sessão, da caixa de votos e do backup em andamento. Não há garantia de estabilidade para qualquer volume de grupos ou dados sem medição real no host.
 
+### Startup command da Wispbyte
+
+Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as dependências de `bot/`. Substitua o comando padrão completo por:
+
+```sh
+if [ -f /home/container/.wispbyte/deploy.sh ]; then sh /home/container/.wispbyte/deploy.sh || exit 1; fi
+if [ -d /home/container/.git ] && [ "${AUTO_UPDATE:-0}" = "1" ]; then git -C /home/container pull --ff-only || exit 1; fi
+rm -rf /home/container/node_modules /home/container/.next
+cd /home/container/bot || exit 1
+LOCK_HASH="$(sha256sum package-lock.json | awk '{print $1}')" || exit 1
+if [ ! -d node_modules/@whiskeysockets/baileys ] || [ ! -f node_modules/.wispbyte-lock-hash ] || [ "$(cat node_modules/.wispbyte-lock-hash 2>/dev/null)" != "$LOCK_HASH" ]; then
+  rm -rf /tmp/wispbyte-npm-cache
+  /usr/local/bin/npm ci --omit=dev --no-audit --no-fund --cache /tmp/wispbyte-npm-cache || exit 1
+  printf '%s\n' "$LOCK_HASH" > node_modules/.wispbyte-lock-hash || exit 1
+fi
+rm -rf /tmp/wispbyte-npm-cache
+/usr/local/bin/npm cache clean --force >/dev/null 2>&1 || true
+exec /usr/local/bin/node --env-file=/home/container/.env service.mjs
+```
+
+The two root directories removed above are generated Next.js dependencies/build output, unused because the panel is hosted on Vercel. The bot's own `node_modules`, `.env`, WhatsApp session, vote inbox and backups are preserved. The lockfile hash avoids reinstalling dependencies on every restart; changing `bot/package-lock.json` triggers `npm ci` automatically.
+
+Set `BOT_MEMORY_PROFILE=low`, `BOT_LOG_RETENTION_DAYS=2` and `BOT_BACKUP_KEEP=1` in `/home/container/.env`. Keep `BOT_BACKUP_CLOUD_KEEP=7` so the remote confirmed copies remain independent from the one local VPS copy.
+
 ```powershell
 cd bot
 npm.cmd install

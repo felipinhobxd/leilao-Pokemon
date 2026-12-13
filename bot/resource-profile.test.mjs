@@ -69,3 +69,14 @@ test("an explicit standard profile overrides a small detected cgroup", () => {
   assert.equal(profile.profile, "standard");
   assert.equal(profile.maxOldSpaceMb, 384);
 });
+
+
+test("low-memory profile constrains local logs and backup retention", () => {
+  const profile = resolveBotResourceProfile({
+    env: { BOT_MEMORY_PROFILE: "low" },
+    readFile: () => { throw new Error("cgroup unavailable"); },
+  });
+  assert.equal(profile.logRetentionDays, 2);
+  assert.equal(profile.localBackupKeep, 1);
+  assert.equal(profile.diskLogIntervalMs, 600_000);
+});

@@ -11,10 +11,11 @@ test('actual local backup preserves the new copy and all previous copies with in
   for (const value of ['invalid', '0', '-1', '1.5', 'Infinity']) {
     const removed=[]; let written;
     const context=vm.createContext({process:{env:{BOT_BACKUP_KEEP:value}},Date,backupRetention,
-      readBusinessBackup:async()=>({payload:'{}',export_id:'fixture'}),
+      resolveBotResourceProfile:()=>({localBackupKeep:30}),
+      writeBusinessBackupFile:async(_db,{filePath})=>{written=filePath;return {bytes:2,export_id:'fixture'};},
       join:path.join,BACKUPS_DIR:'FICTIONAL-DIRECTORY',mkdirSync(){},
-      writeFileSync:file=>{written=file;},readdirSync:()=>['backup-20261026-1200.json','backup-20261027-1200.json',path.basename(written)],
-      rmSync:file=>removed.push(file),uploadBackupToCloud:async()=> 'fixture-cloud',Buffer,console:{warn(){}}});
+      readdirSync:()=>['backup-20261026-1200.json','backup-20261027-1200.json',path.basename(written)],
+      rmSync:file=>removed.push(file),uploadBackupFileToCloud:async()=> 'fixture-cloud',Buffer,console:{warn(){}}});
     vm.runInContext(source.slice(source.indexOf('export async function runBusinessBackup')).replace('export async function','async function'),context);
     const result=await context.runBusinessBackup({},new Date('2026-10-28T12:00:00Z'));
     assert.ok(written);assert.equal(removed.length,0);assert.equal(result.kept,3);

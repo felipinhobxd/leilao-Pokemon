@@ -314,3 +314,12 @@ test('dispatch opens the auction before publishing a votable WhatsApp poll', asy
   assert.deepEqual(await runDispatch({pollAlreadySent:true}),['open','drain'],
     'a retry must open a draft auction whose poll was already sent before an interruption');
 });
+
+test('vote diagnostics expose the original processing error without changing retry behavior', () => {
+  const start = source.indexOf('const voteInbox = createVoteInbox(');
+  const end = source.indexOf('const trackedGroupJids', start);
+  const block = source.slice(start, end);
+  assert.ok(start >= 0 && end > start, 'vote inbox wrapper is available');
+  assert.match(block, /falha no tratamento: \\${describeError\\(error, 500\\)\\}/);
+  assert.match(block, /error\\?\\.deferred \\? 'aguardando publicação'/);
+});

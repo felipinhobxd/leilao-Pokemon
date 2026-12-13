@@ -14,6 +14,7 @@ import { WebSocket } from "ws";
 import { runBusinessBackup } from "./backup.mjs";
 import { createOperationHealth } from "./operation-health.mjs";
 import { createConnectionHistory } from "./connection-history.mjs";
+import { resolveBotResourceProfile } from "./resource-profile.mjs";
 const operationHealth = createOperationHealth();
 
 const required = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
@@ -40,6 +41,7 @@ const QR_TTL_MS = finiteNumber(process.env.BOT_QR_TTL_SECONDS, 90, 45, 180) * 10
 const AUTO_GROUP_SYNC_MAX_AGE_MS = 6 * 60 * 60_000;
 const packageJson = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
 const BOT_VERSION = String(packageJson.version || "0.0.0");
+const RESOURCE_PROFILE = resolveBotResourceProfile();
 
 if (!globalThis.WebSocket) globalThis.WebSocket = WebSocket;
 
@@ -280,11 +282,14 @@ async function startChild() {
   await publishState();
 
   const instrument = pathToFileURL(path.join(here, "instrument.mjs")).href;
-  // Teto de heap do bot: o V8 cresce durante sincronizacoes/enquetes e NAO
-  // devolve a memoria ao Windows (RAM ociosa de ~1.8-2 GB medida). 384 MB e
-  // folgado para o Baileys + caches limitados do index.mjs e faz o GC
-  // devolver memoria agressivamente.
-  const activeChild = spawn(process.execPath, ["--max-old-space-size=384", "--import", instrument, path.join(here, "index.mjs")], {
+  // Keep the child heap within the host's memory budget. Cgroup limits are
+  // detected automatically; BOT_MEMORY_PROFILE=low forces the 512 MiB profile.
+  console.log(`[memória] perfil=${RESOURCE_PROFILE.profile}; limite=${RESOURCE_PROFILE.memoryLimitMb ?? "desconhecido"} MiB; heap-filho=${RESOURCE_PROFILE.maxOldSpaceMb} MiB; semi-space=${RESOURCE_PROFILE.maxSemiSpaceMb} MiB.`);
+  const activeChild = spawn(process.execPath, [
+    `--max-old-space-size=${RESOURCE_PROFILE.maxOldSpaceMb}`,
+    `--max-semi-space-size=${RESOURCE_PROFILE.maxSemiSpaceMb}`,
+    "--import", instrument, path.join(here, "index.mjs"),
+  ], {
     cwd: here,
     env: process.env,
     windowsHide: true,

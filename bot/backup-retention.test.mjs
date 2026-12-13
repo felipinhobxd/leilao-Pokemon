@@ -103,6 +103,6 @@ test('low-memory backup prunes old local copies before writing but keeps the new
   vm.runInContext(source.slice(source.indexOf('export async function runBusinessBackup')).replace('export async function','async function'),context);
   await assert.rejects(context.runBusinessBackup({},new Date('2026-12-13T12:00:00Z')),/simulated disk full/);
   assert.equal(written,true);
-  assert.deepEqual(removed,['backup-20261210-1200.json','backup-20261211-1200.json']);
+  assert.deepEqual(removed,['backup-20261211-1200.json','backup-20261210-1200.json']);
   assert.deepEqual(files,['backup-20261212-1200.json']);
 });

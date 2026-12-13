@@ -48,6 +48,14 @@ A reconexão do Baileys continua sendo exclusiva de `connect()` + supervisor (`s
 
 Use Node.js 24+.
 
+### VPS com 512 MiB de RAM
+
+Configure `BOT_MEMORY_PROFILE=low` no arquivo de ambiente carregado pelo supervisor (na Wispbyte usada neste projeto, `/home/container/.env`). O perfil também é detectado automaticamente em hosts que expõem corretamente o limite cgroup de até 768 MiB.
+
+O perfil de baixa memória limita o heap do processo Baileys a 160 MiB, reduz o semi-space para 4 MiB e diminui os caches voláteis de contatos, metadados de grupos, identidades e enquetes. Os limites podem ser sobrescritos por `BOT_MAX_OLD_SPACE_MB`, `BOT_MAX_SEMI_SPACE_MB` e pelas variáveis de cache documentadas em `bot/resource-profile.mjs`.
+
+A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Não reduza os limites da caixa de votos nem desative backups para tentar caber na RAM: isso pode comprometer lances e recuperação de dados. O limite de heap não equivale ao limite total de RSS; 512 MiB continua sendo um ambiente apertado, e o log periódico `[memória bot]` deve ser conferido durante leilões e backups. Não há garantia de estabilidade para qualquer volume de grupos ou dados sem medição real no host.
+
 ```powershell
 cd bot
 npm.cmd install

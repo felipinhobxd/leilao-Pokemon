@@ -54,7 +54,11 @@ Configure `BOT_MEMORY_PROFILE=low` no arquivo de ambiente carregado pelo supervi
 
 O perfil de baixa memória limita o heap do processo Baileys a 160 MiB, reduz o semi-space para 4 MiB e diminui os caches voláteis de contatos, metadados de grupos, identidades e enquetes. Os limites podem ser sobrescritos por `BOT_MAX_OLD_SPACE_MB`, `BOT_MAX_SEMI_SPACE_MB` e pelas variáveis de cache documentadas em `bot/resource-profile.mjs`.
 
-A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Não reduza os limites da caixa de votos nem desative backups para tentar caber na RAM: isso pode comprometer lances e recuperação de dados. O limite de heap não equivale ao limite total de RSS; 512 MiB continua sendo um ambiente apertado, e o log periódico `[memória bot]` deve ser conferido durante leilões e backups. Não há garantia de estabilidade para qualquer volume de grupos ou dados sem medição real no host.
+### VPS com 1 GiB de armazenamento
+
+No perfil low-memory, os logs locais ficam por padrão limitados a 2 dias e o bot mantém apenas 1 backup local recente (o perfil padrão continua com 14 dias/30 cópias). Os backups confirmados no Supabase Storage seguem a retenção independente da nuvem (`BOT_BACKUP_CLOUD_KEEP`, padrão 7). Não apague manualmente `bot/data/vote-inbox`, `bot/sessao` ou `bot/backups` antes de confirmar que os votos foram processados e que existe um backup remoto confirmado.
+
+A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Não reduza os limites da caixa de votos nem desative backups para tentar caber na RAM: isso pode comprometer lances e recuperação de dados. O limite de heap não equivale ao limite total de RSS; 512 MiB continua sendo um ambiente apertado, e o log periódico `[memória bot]` deve ser conferido durante leilões e backups. O limite de disco também depende do tamanho do checkout Git, da sessão, da caixa de votos e do backup em andamento. Não há garantia de estabilidade para qualquer volume de grupos ou dados sem medição real no host.
 
 ```powershell
 cd bot

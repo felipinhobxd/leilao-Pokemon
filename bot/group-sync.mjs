@@ -6,6 +6,9 @@ export function createGroupSync({ sync, now = Date.now, ttlMs = 600_000, retryMs
     const previous = groups.get(groupJid);
     if (previous?.running) return previous.running;
     if (previous && now() < previous.until) return previous.result;
+    for (const [jid, entry] of groups) {
+      if (!entry.running && now() >= entry.until) groups.delete(jid);
+    }
     const entry = { until: 0 };
     groups.set(groupJid, entry);
     entry.running = Promise.resolve().then(() => sync(groupJid)).then(result => {

@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { backupRetention } from './numeric-config.mjs';
 import { resolveBotResourceProfile } from "./resource-profile.mjs";
+import { describeError } from "./error-log.mjs";
 import { writeBusinessBackupFile, compressBusinessBackup } from "../lib/business-backup.mjs";
 
 const here = join(fileURLToPath(new URL(".", import.meta.url)));
@@ -68,7 +69,7 @@ export async function uploadBackupFileToCloud(db, filePath, now = new Date(), ex
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
   let compressedBytes = 0;
   const source = createReadStream(filePath);
-  const gzip = createGzip();
+  const gzip = filePath.endsWith('.gz') ? null : createGzip();
   const meter = new Transform({
     transform(chunk, encoding, callback) {
       compressedBytes += chunk.length;
@@ -76,9 +77,9 @@ export async function uploadBackupFileToCloud(db, filePath, now = new Date(), ex
     },
   });
   source.once("error", error => meter.destroy(error));
-  gzip.once("error", error => meter.destroy(error));
-  meter.once("error", () => source.destroy());
-  source.pipe(gzip).pipe(meter);
+  gzip?.once("error", error => meter.destroy(error));
+  meter.once("error", () => { source.destroy(); gzip?.destroy(); });
+  (gzip ? source.pipe(gzip) : source).pipe(meter);
   try {
     const { error } = await db.storage.from(BACKUP_BUCKET).upload(
       `backups/backup-${stamp}.json.gz`,
@@ -88,7 +89,7 @@ export async function uploadBackupFileToCloud(db, filePath, now = new Date(), ex
     if (error) throw new Error(error.message);
   } catch (error) {
     source.destroy();
-    gzip.destroy();
+    gzip?.destroy();
     meter.destroy();
     throw error;
   }
@@ -117,14 +118,15 @@ export async function runBusinessBackup(db, now = new Date()) {
 
   const profile = resolveBotResourceProfile();
   const keep = backupRetention(process.env.BOT_BACKUP_KEEP, profile.localBackupKeep);
-  const existing = readdirSync(BACKUPS_DIR)
-    .filter(name => /^backup-\d{8}-\d{4}\.json$/.test(name))
+  const listSnapshots = () => readdirSync(BACKUPS_DIR)
+    .filter(name => /^backup-\d{8}-\d{4}\.json(?:\.gz)?$/.test(name))
     .sort()
     .reverse();
+  const existing = listSnapshots();
   // Remove abandoned temporary exports from crashed processes, never a valid
   // snapshot. A 24h age guard avoids touching a backup still being written.
   for (const name of readdirSync(BACKUPS_DIR)) {
-    if (!/^backup-\d{8}-\d{4}\.json\.\d+\.[a-f0-9-]+\.tmp$/.test(name)) continue;
+    if (!/^backup-\d{8}-\d{4}\.json(?:\.gz)?\.\d+\.[a-f0-9-]+\.tmp$/.test(name)) continue;
     try {
       if (Date.now() - statSync(join(BACKUPS_DIR, name)).mtimeMs > 24 * 60 * 60_000) {
         rmSync(join(BACKUPS_DIR, name), { force: true });
@@ -140,13 +142,11 @@ export async function runBusinessBackup(db, now = new Date()) {
     try { rmSync(join(BACKUPS_DIR, stale), { force: true }); } catch { /* best effort */ }
   }
 
-  const path = join(BACKUPS_DIR, `backup-${stamp}.json`);
-  const { export_id, confirmationDigest, bytes } = await writeBusinessBackupFile(db, { filePath: path });
+  const gzipFile = profile.profile === 'low-memory';
+  const path = join(BACKUPS_DIR, `backup-${stamp}.json${gzipFile ? '.gz' : ''}`);
+  const { export_id, confirmationDigest, bytes } = await writeBusinessBackupFile(db, { filePath: path, gzipFile });
 
-  const files = readdirSync(BACKUPS_DIR)
-    .filter(name => /^backup-\d{8}-\d{4}\.json$/.test(name))
-    .sort()
-    .reverse();
+  const files = listSnapshots();
   for (const stale of files.slice(keep)) {
     try { rmSync(join(BACKUPS_DIR, stale), { force: true }); } catch { /* melhor deixar o arquivo do que falhar o backup */ }
   }
@@ -155,7 +155,7 @@ export async function runBusinessBackup(db, now = new Date()) {
     cloudPath = await uploadBackupFileToCloud(db, path, now, export_id, confirmationDigest);
   } catch (reason) {
     // Keep the local snapshot if the remote copy cannot be confirmed.
-    console.warn("Backup: falha ao subir para o Storage (fica só o local):", reason?.message || reason);
+    console.warn("Backup: falha ao subir para o Storage (fica só o local):", describeError(reason));
   }
   return { path, bytes, kept: Math.min(files.length, keep), cloudPath };
 }

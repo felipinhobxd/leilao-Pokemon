@@ -18,6 +18,21 @@ function event(id, poll = 'poll', timestamp = 1792987200123) {
 }
 const files = path => readdirSync(path).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
 
+test('a received burst publishes one status, stays durable, and drains beyond one pass in FIFO order', async t => {
+  const path = directory(t), statuses = [], processed = [];
+  const inbox = createVoteInbox({ directory: path, maxPerDrain: 2,
+    onStatus: status => statuses.push(status.pending),
+    processVote: async message => processed.push(message.key.id),
+  });
+  for (const id of ['one', 'two', 'three', 'four', 'five']) inbox.enqueue(...event(id), { notifyImmediately: false });
+  assert.equal(files(path).length, 5);
+  assert.deepEqual(statuses, [0]);
+  inbox.status();
+  await inbox.drainReady();
+  assert.deepEqual(statuses, [0,5,3,1,0]);
+  assert.deepEqual(processed, ['one', 'two', 'three', 'four', 'five']);
+});
+
 test('received votes are on disk before processing; failure cannot be overtaken in the same poll', async t => {
   const path = directory(t), calls = []; let clock = 100000, fail = true;
   const inbox = createVoteInbox({ directory: path, now: () => clock, processVote: async message => {

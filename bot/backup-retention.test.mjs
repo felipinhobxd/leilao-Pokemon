@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { backupRetention } from './numeric-config.mjs';
 import { uploadBackupFileToCloud } from './backup.mjs';
 const source = readFileSync(new URL('./backup.mjs', import.meta.url), 'utf8');
@@ -42,11 +42,13 @@ test('actual cloud backup confirms the upload but never prunes with invalid clou
 });
 
 
-test('streamed cloud backup uploads gzip bytes and confirms their exact size', async () => {
+for (const extension of ['.json', '.json.gz']) {
+test(`streamed cloud backup from ${extension} confirms the exact gzip size`, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'leilao-cloud-backup-'));
-  const filePath = path.join(directory, 'backup.json');
+  const filePath = path.join(directory, 'backup' + extension);
   const payload = JSON.stringify({ cards: [{ name: 'Pikachu 😊' }], version: 1 });
-  await writeFile(filePath, payload, 'utf8');
+  const compressed = gzipSync(payload);
+  await writeFile(filePath, extension === '.json.gz' ? compressed : payload);
   let uploaded = Buffer.alloc(0), confirmation = null;
   const removed = [];
   const bucket = {
@@ -58,7 +60,7 @@ test('streamed cloud backup uploads gzip bytes and confirms their exact size', a
       assert.equal(options.duplex, 'half', 'Node fetch requires duplex for streamed request bodies');
       return { error: null };
     },
-    async list() { return { data: [{ name: 'backup-20261213-1200.json.gz' }] }; },
+      async list() { return { data: [{ name: 'backup-20261213-1200.json.gz' }] }; },
     async remove(names) { removed.push(...names); return { error: null }; },
   };
   const db = {
@@ -74,11 +76,12 @@ test('streamed cloud backup uploads gzip bytes and confirms their exact size', a
   };
   try {
     const result = await uploadBackupFileToCloud(
-      db, filePath, new Date('2026-12-13T12:00:00Z'), 'export-1',
+      db, filePath, new Date(2026, 11, 13, 12), 'export-1',
       createHash('sha256').update(payload).digest('hex')
     );
     assert.equal(result, 'backups/backup-20261213-1200.json.gz');
     assert.equal(gunzipSync(uploaded).toString('utf8'), payload);
+    if (extension === '.json.gz') assert.deepEqual(uploaded, compressed);
     assert.equal(confirmation.p_compressed_bytes, uploaded.length);
     assert.equal(confirmation.p_export_id, 'export-1');
     assert.equal(removed.length, 0);
@@ -86,6 +89,7 @@ test('streamed cloud backup uploads gzip bytes and confirms their exact size', a
     await rm(directory, { recursive: true, force: true });
   }
 });
+}
 
 
 test('low-memory backup prunes old local copies before writing but keeps the newest valid recovery point', async () => {

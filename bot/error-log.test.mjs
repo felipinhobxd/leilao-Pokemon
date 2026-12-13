@@ -30,6 +30,15 @@ test("describeError: objeto cru com message (throw do supabase-js)", () => {
   assert.equal(describeError({ message: "Gateway Timeout", code: "522" }), "Gateway Timeout");
 });
 
+test('error output keeps the cause but redacts credentials and WhatsApp identities', () => {
+  const line = describeError(new Error('timeout redis://user:secret@server for 5511111111111:3@s.whatsapp.net', {
+    cause: new Error('401 Bearer a.b.c sb_secret_fake'),
+  }));
+  assert.match(line, /timeout.*401/);
+  assert.doesNotMatch(line, /user:secret|5511111111111|a\.b\.c|sb_secret_fake/);
+  assert.equal(describeError({ code: '503', headers: { Authorization: 'sensitive' } }), 'Erro 503');
+});
+
 test("describeError: objeto sem message não vira [object Object]", () => {
   const line = describeError({ code: "PGRST116", details: "x" });
   assert.ok(line.includes("PGRST116"), `deveria serializar: ${line}`);

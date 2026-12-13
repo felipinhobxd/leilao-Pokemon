@@ -51,7 +51,7 @@ test('production idle cycle skips four database workers but drains votes and not
     const work=name=>async()=>{events.push(name);};
     const context=vm.createContext({createSerialCycle:fn=>fn,hasPendingWork:async()=>active,
       sendOpeningSequence:work('opening'),runScheduler:work('dispatch'),finalizeDueAuctions:work('finalize'),sendDueQuickPolls:work('poll'),
-      voteQueue:Promise.resolve(),voteInbox:{drain:work('votes')},auctionNoticeDrain:{tick:work('notice')},
+      requestVoteDrain:work('votes'),auctionNoticeDrain:{tick:work('notice')},
       adminNotificationDrain:{tick:work('admin')},paymentReminderDrain:{tick:work('payment')},reportServiceError:()=>assert.fail('unexpected error')});
     await vm.runInContext(source.slice(start,end)+'\nschedulerCycle();',context);
     for(const name of ['votes','notice','admin','payment'])assert.ok(events.includes(name));
@@ -65,8 +65,7 @@ test('production cycle retries saved votes before an opening failure can end the
   const failure = new Error('timeout during opening');
   const context = vm.createContext({
     createSerialCycle: fn => fn,
-    voteQueue: Promise.resolve(),
-    voteInbox: { async drain() { events.push('votes'); } },
+    async requestVoteDrain() { events.push('votes'); },
     hasPendingWork: async () => true,
     sendOpeningSequence: async () => { events.push('opening'); throw failure; },
   });

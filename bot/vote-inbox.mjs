@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { serializePollMessage, revivePollMessage } from './poll-store.mjs';
 import { describeError } from './error-log.mjs';
 
@@ -68,14 +69,14 @@ export function createVoteInbox({ directory, processVote, now = Date.now, onStat
   } catch { storageIssue = true; loadFailure = true; }
   notify();
 
-  return {
+  const inbox = {
     status: notify,
     finalizationGuard() {
       return { safe: !corrupt && !loadFailure && !storageIssue && !capacityIssue,
         pollIds: [...new Set([...records.values()].filter(row => row.status !== 'review' || row.blocksPoll !== false)
           .map(row => row.message.message.pollUpdateMessage.pollCreationMessageKey.id))] };
     },
-    enqueue(message, content) {
+    enqueue(message, content, { notifyImmediately = true } = {}) {
       const update = content?.pollUpdateMessage;
       if (!update?.pollCreationMessageKey?.id) return false;
       const { id, pollKey } = identity(message, update);
@@ -83,9 +84,10 @@ export function createVoteInbox({ directory, processVote, now = Date.now, onStat
       // Normalize protobuf Long timestamps once. Retry never invents a new
       // timestamp/event ID when the original WhatsApp field was absent.
       const timestamp = update.senderTimestampMs == null || update.senderTimestampMs === '' ? NaN : Number(update.senderTimestampMs?.toString?.() ?? update.senderTimestampMs);
+      const rowHasSourceTimestamp = Number.isSafeInteger(timestamp) && timestamp > 0;
       const stored = serializePollMessage({ key: message.key, pushName: message.pushName,
         message: { pollUpdateMessage: { ...update, senderTimestampMs: Number.isFinite(timestamp) ? timestamp : now() } } });
-      const row = { version: 1, id, pollKey, sequence: ++sequence, receivedAt: now(), attempts: 0, nextAttempt: 0, status: 'pending', message: stored };
+      const row = { version: 1, id, pollKey, sequence: ++sequence, receivedAt: now(), attempts: 0, nextAttempt: 0, status: 'pending', hasSourceTimestamp: rowHasSourceTimestamp, message: stored };
       if (Buffer.byteLength(JSON.stringify(row)) > 60000) throw Error('vote_envelope_too_large');
       if (records.size >= maxRecords || bytes + cost(row) > maxBytes) {
         capacityIssue = true;
@@ -95,7 +97,7 @@ export function createVoteInbox({ directory, processVote, now = Date.now, onStat
       }
       bytes += cost(row);
       records.set(id, row); // Keep an in-memory copy even if the disk fails.
-      try { save(row); notify(); return true; }
+      try { save(row); if (notifyImmediately) notify(); return true; }
       catch (error) { storageIssue = true; notify(); throw error; }
     },
     drain() {
@@ -139,5 +141,11 @@ export function createVoteInbox({ directory, processVote, now = Date.now, onStat
       })().finally(() => { running = null; });
       return running;
     },
+    async drainReady() {
+      // Preserve the per-pass bound without waiting for the next scheduler
+      // tick after a burst. Unready polls still retain their FIFO/backoff.
+      while (await inbox.drain() >= maxPerDrain) await yieldToIO();
+    },
   };
+  return inbox;
 }

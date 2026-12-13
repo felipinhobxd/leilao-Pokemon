@@ -1,9 +1,9 @@
-import { logCurrentLeader as printCurrentLeader } from './leader-log.mjs';
 import { finiteNumber } from './numeric-config.mjs';
 import { resolveBotResourceProfile } from './resource-profile.mjs';
+import { createProcessMonitor } from './resource-monitor.mjs';
 import { setBoundedMapEntry } from './bounded-map.mjs';
 import { createStickerCapture } from './sticker-capture.mjs';
-import { assertDeliverySchema } from './delivery-schema.mjs';
+import { assertDeliverySchema, assertVoteSchema } from './delivery-schema.mjs';
 import "./session-guard.mjs";
 import { createSerialCycle } from "./serial-cycle.mjs";
 import { createGroupSync } from "./group-sync.mjs";
@@ -15,7 +15,6 @@ import makeWASocket, {
   Browsers,
   BufferJSON,
   DisconnectReason,
-  getAggregateVotesInPollMessage,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
 import { createClient } from "@supabase/supabase-js";
@@ -32,7 +31,7 @@ import { createAuctionNoticeDrain } from "./auction-notices.mjs";
 import { handleGameVote } from './poll-game.mjs';
 const reportServiceError = createErrorReporter();
 import { isLidJid, isPhoneJid, normalizeUserJid } from "./poll-identities.mjs";
-import { decryptIncomingPollVote, unwrapMessageContent } from "./poll-votes.mjs";
+import { decodeAuctionSelection, decryptIncomingPollVote, unwrapMessageContent } from "./poll-votes.mjs";
 import { createAdminNotificationDrain, parseAdminJids } from "./warning-notify.mjs";
 import { syncPublicationProjection } from "./publication-projection.mjs";
 import { resolveParticipantJid } from "./participant-contact.mjs";
@@ -64,10 +63,10 @@ const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
 const hasPendingWork = createWorkDiscovery({ db, openingMinutes: ANNOUNCE_MINUTES_BEFORE, graceMinutes: ANNOUNCE_GRACE_MINUTES, onError: error => reportServiceError('Descoberta de trabalho', error) });
 
 // Check once before connecting WhatsApp: never sell using an uninstalled outbox.
-try { await assertDeliverySchema(db); }
+try { await assertDeliverySchema(db); await assertVoteSchema(db); }
 catch (error) {
   console.error(describeError(error));
-  process.exit(error.code === 'delivery_schema_missing' ? 3 : 1);
+  process.exit(['delivery_schema_missing', 'vote_schema_missing'].includes(error.code) ? 3 : 1);
 }
 
 // 2026-10-08: o filho NÃO tinha handlers de rejeição — na queda do Supabase
@@ -114,6 +113,9 @@ const auctionNoticeDrain = createAuctionNoticeDrain({db,getSocket:()=>socketRead
 let socketReady = false;
 let dispatchQueue = null;
 let voteQueue = Promise.resolve();
+let messageQueue = Promise.resolve();
+let voteDrainRequested = false;
+let voteDrainRunning = false;
 // Avisos globais: entrega as notificações de 3 avisos aos administradores
 // (linha criada de forma idempotente pelo RPC process_auction_command).
 const adminJids = parseAdminJids();
@@ -133,6 +135,9 @@ const paymentReminderDrain = createPaymentReminderDrain({
 });
 const contactNames = new Map();
 const pollMessageCache = new Map();
+function pollDispatchIdentity({id, auction_id, poll_message_id, poll_title, poll_options}) {
+  return {id, auction_id, poll_message_id, poll_title, poll_options};
+}
 function trimPollMessageCache() {
   while (pollMessageCache.size > POLL_MESSAGE_CACHE_CAP) {
     let oldestReady;
@@ -160,9 +165,8 @@ const voteInbox = createVoteInbox({
       traceTestVote(message, result?.review ? 'encaminhado para revisão' : 'tratamento concluído');
       return result;
     } catch (error) {
-      traceTestVote(message, error?.deferred
-        ? 'aguardando publicação'
-        : `falha no tratamento: ${describeError(error, 500)}`);
+      traceTestVote(message, error?.deferred ? 'aguardando publicação' : `falha no tratamento: ${describeError(error, 500)}`);
+      if (!error?.deferred) reportServiceError('Falha no processamento de votos', error);
       throw error;
     }
   }),
@@ -185,6 +189,7 @@ const POLL_MESSAGE_CACHE_CAP = RESOURCE_PROFILE.cacheLimits.pollMessages;
 const ENRICHMENT_CACHE_CAP = RESOURCE_PROFILE.cacheLimits.enrichmentMemo;
 const GROUP_METADATA_TTL_MS = 10 * 60 * 1000;
 const groupMetadataCache = new Map();
+const groupMetadataRequests = new Map();
 // Participant-enrichment memo: resolved identities are reused for 6h. Its
 // size is bounded separately so a long-running process cannot grow forever.
 const ENRICHMENT_TTL_MS = 6 * 60 * 60 * 1000;
@@ -195,14 +200,13 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // WHATSAPP_POLL_DELAY_MS depois, para o grupo ver a carta antes das
 // opções de lance. Configurável (0 = comportamento antigo, tudo junto).
 const POLL_AFTER_PHOTO_MS = finiteNumber(process.env.WHATSAPP_POLL_DELAY_MS, 5000, 0, 2_147_483_647);
-const MEMORY_LOG_INTERVAL_MS = RESOURCE_PROFILE.memoryLogIntervalMs;
-const memoryStatsTimer = setInterval(() => {
-  const memory = process.memoryUsage();
-  const mib = bytes => (bytes / (1024 * 1024)).toFixed(1);
-  console.info(`[memória bot] perfil=${RESOURCE_PROFILE.profile}; RSS=${mib(memory.rss)} MiB; heap=${mib(memory.heapUsed)}/${mib(memory.heapTotal)} MiB; external=${mib(memory.external)} MiB; arrayBuffers=${mib(memory.arrayBuffers)} MiB.`);
-}, MEMORY_LOG_INTERVAL_MS);
-memoryStatsTimer.unref();
-const brl = value => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(value));
+const resourceDebug = process.env.BOT_RESOURCE_DEBUG === '1';
+if (resourceDebug) {
+  const sample = createProcessMonitor();
+  setInterval(() => console.info(`[recursos bot] ${sample()}`), RESOURCE_PROFILE.memoryLogIntervalMs).unref();
+}
+const brlFormat = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const brl = value => brlFormat.format(Number(value));
 
 function storageValue(value) {
   if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
@@ -275,6 +279,7 @@ function rememberContact(contact) {
 }
 
 async function cachedGroupMetadata(groupJid) {
+  if (!socketReady) return null;
   const cached = groupMetadataCache.get(groupJid);
   if (cached && Date.now() - cached.at < GROUP_METADATA_TTL_MS) {
     groupMetadataCache.delete(groupJid);
@@ -282,11 +287,19 @@ async function cachedGroupMetadata(groupJid) {
     return cached.metadata;
   }
   if (cached) groupMetadataCache.delete(groupJid);
-  const metadata = await sock?.groupMetadata?.(groupJid);
-  if (metadata) {
-    setBoundedMapEntry(groupMetadataCache, groupJid, { metadata, at: Date.now() }, GROUP_METADATA_CACHE_CAP);
-  }
-  return metadata ?? null;
+  if (groupMetadataRequests.has(groupJid)) return groupMetadataRequests.get(groupJid);
+  const owner = sock;
+  const request = Promise.resolve().then(async () => {
+    const metadata = await owner?.groupMetadata?.(groupJid);
+    if (metadata && owner === sock && socketReady) {
+      setBoundedMapEntry(groupMetadataCache, groupJid, { metadata, at: Date.now() }, GROUP_METADATA_CACHE_CAP);
+    }
+    return metadata ?? null;
+  }).finally(() => {
+    if (groupMetadataRequests.get(groupJid) === request) groupMetadataRequests.delete(groupJid);
+  });
+  groupMetadataRequests.set(groupJid, request);
+  return request;
 }
 
 function rememberMessageSender(message) {
@@ -373,14 +386,7 @@ async function getStoredPollMessage(key) {
   if (!key?.id) return undefined;
   const cached = pollMessageCache.get(key.id);
   if (cached?.message) return cached.message;
-  const { data, error } = await db.from("whatsapp_dispatches").select("poll_message_json").eq("poll_message_id", key.id).maybeSingle();
-  if (error) throw new Error(error.message);
-  if (data?.poll_message_json) return reviveStoredMessage(data.poll_message_json);
-  const remote = await db.from("whatsapp_dispatches").select("poll_message_json").eq("poll_remote_message_id", key.id).maybeSingle();
-  if(remote.error)throw new Error(remote.error.message);
-  if(remote.data?.poll_message_json)return reviveStoredMessage(remote.data.poll_message_json);
-  const game=await db.from('whatsapp_quick_polls').select('poll_message_json').eq('poll_message_id',key.id).maybeSingle();
-  return game.data?.poll_message_json?reviveStoredMessage(game.data.poll_message_json):undefined;
+  return (await loadDispatchForPoll(key.id)).cached?.message;
 }
 
 async function processCommand(command) {
@@ -404,7 +410,9 @@ async function ensureParticipant(identity) {
 const syncAuctionGroup = createGroupSync({ sync: async groupJid => {
   trackedGroupJids.add(groupJid);
   try {
-    const result = await syncGroupParticipants({ sock, groupJid, contactNames, ensureParticipant });
+    const result = await syncGroupParticipants({ sock, groupJid, ensureParticipant,
+      contactNames: { get: jid => contactNames.get(jid), set: rememberContactName }, getMetadata: cachedGroupMetadata,
+      onError: error => reportServiceError('Falha ao sincronizar participante do grupo', error) });
     console.log(`👥 Grupo sincronizado: ${result.subject} · ${result.synced}/${result.total} membros identificados`);
     return result;
   } catch (error) {
@@ -651,10 +659,8 @@ async function sendDispatchInternal(claimedDispatch) {
     const realPollMessageId = poll.key.id;
     const serializedPoll = serializeMessage(poll.message);
     dispatch = { ...dispatch, poll_remote_message_id: realPollMessageId, poll_message_json: serializedPoll, poll_sent_at: sentAt };
-    pollMessageCache.set(realPollMessageId, { key: poll.key, message: poll.message, dispatch, ready: false });
-    // Bounded poll cache: each entry holds the full dispatch row + the
-    // serialized poll — unbounded growth over weeks of auctions. Evict the
-    // oldest READY entries; not-ready entries (mid-send) are never evicted.
+    pollMessageCache.set(realPollMessageId, { key: poll.key, message: poll.message, dispatch: pollDispatchIdentity(dispatch), ready: false });
+    // Keep the decoded message and vote fields only. Never evict a mid-send entry.
     trimPollMessageCache();
     const { error } = await db.from("whatsapp_dispatches").update({
       poll_remote_message_id: realPollMessageId,
@@ -686,7 +692,7 @@ async function sendDispatchInternal(claimedDispatch) {
 
   const remotePollId = dispatch.poll_remote_message_id || dispatch.poll_message_id;
   const cached = pollMessageCache.get(remotePollId);
-  if (cached) pollMessageCache.set(remotePollId, { ...cached, dispatch, ready: true });
+  if (cached) pollMessageCache.set(remotePollId, { ...cached, dispatch: pollDispatchIdentity(dispatch), ready: true });
   trimPollMessageCache();
   auctionNoticeDrain.wake();
   console.log(`📤 Enquete enviada: ${card.name} → ${group.name}`);
@@ -751,188 +757,140 @@ async function auditLateVote(auctionId, participantId, type, eventId, payload) {
   }
 }
 
-async function findVoteState(auctionId, participantId) {
-  const { data, error } = await db.from("whatsapp_vote_state")
-    .select("*")
-    .eq("auction_id", auctionId)
-    .eq("participant_id", participantId)
-    .order("last_event_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  return data ?? null;
-}
-
-async function saveVoteState(previous, values) {
-  const row = {
-    ...values,
-    voter_jid: previous?.voter_jid || values.voter_jid,
-    updated_at: new Date().toISOString(),
-  };
-  if (previous) {
-    const { error } = await db.from("whatsapp_vote_state").update(row)
-      .eq("auction_id", previous.auction_id)
-      .eq("voter_jid", previous.voter_jid);
-    if (error) throw new Error(error.message);
-  } else {
-    const { error } = await db.from("whatsapp_vote_state").insert(row);
-    if (error) throw new Error(error.message);
-  }
-}
-
-async function logCurrentLeader(auctionId) {
-  await printCurrentLeader(db, auctionId);
-}
-
-function logResolvedParticipant(message, participant, identity) {
+function logResolvedParticipant(message, participant) {
   if (!voteDebugEnabled || !voteDebugGroup || message?.key?.remoteJid !== voteDebugGroup) return;
-  const aliases = uniqueUserJids(identity.aliases ?? []);
-  const lid = aliases.find(isLidJid) || "—";
-  const pn = aliases.find(isPhoneJid) || "—";
-  console.log(`👥 Participante resolvido: ${participant.display_name} | LID: ${lid} | PN: ${pn}`);
+  console.log(`[diagnóstico de voto] participante resolvido: ${participant.id.slice(0, 8)}`);
 }
 
-async function handlePollVote(dispatch, pollUpdate, originalMessageOverride, delivery = {}) {
+async function handlePollVote(dispatch, pollUpdate, originalMessage, delivery, message) {
+  const selection = decodeAuctionSelection(pollUpdate.vote, originalMessage, dispatch.poll_options, pollUpdate.emptyPayloadAuthenticated);
+  if (selection.kind === 'invalid') throw new VoteReviewError('vote_option_unrecognized');
+  if (delivery.hasSourceTimestamp === false || !Number.isSafeInteger(pollUpdate.senderTimestampMs)
+      || pollUpdate.senderTimestampMs <= 0 || pollUpdate.senderTimestampMs > 8.64e15) {
+    throw new VoteReviewError('vote_timestamp_missing');
+  }
+  const occurredAt = eventTime(pollUpdate.senderTimestampMs);
   const identity = await resolveVoterIdentity(pollUpdate);
   if (!identity) throw new VoteReviewError('vote_identity_unresolved');
   let participant;
   try {
     participant = await ensureParticipant(identity);
   } catch (error) {
-    // Identity conflict = this human has TWO participants rows (e.g. one
-    // created from a LID jid, another from a PN jid). The RPC fails closed,
-    // which is right — but the vote vanishing with only a console log is
-    // not: audit it so an admin can merge the rows and the vote be recast.
-    if (String(error?.message || error).includes("whatsapp_identity_conflict")) {
-      const identities = uniqueUserJids([identity.voterJid, identity.rawJid, ...(identity.aliases ?? [])]);
-      await db.from("auction_events").insert({
-        auction_id: dispatch.auction_id,
-        admin_user_id: ADMIN_USER_ID,
-        event_type: "WHATSAPP_IDENTITY_CONFLICT",
-        external_event_id: `wa-identity-conflict:${dispatch.poll_message_id}:${Date.now()}`.slice(0, 200),
-        payload: { identities, display_name: identity.displayName || null, reason: "participant rows need merge" },
-      }).catch(() => {});
-      console.error(`⚠️  Conflito de identidade no leilão ${dispatch.auction_id}: jids ${identities.join(", ")} precisam de merge — voto auditado e guardado para revisão.`);
+    if (String(error?.message ?? error).includes('whatsapp_identity_conflict')) {
+      const { error: auditError } = await db.from('auction_events').upsert({
+        auction_id: dispatch.auction_id, admin_user_id: ADMIN_USER_ID,
+        event_type: 'WHATSAPP_IDENTITY_CONFLICT', external_event_id: `wa-identity-conflict:${delivery.id}`,
+        payload: { identities: uniqueUserJids([identity.voterJid, identity.rawJid, ...(identity.aliases ?? [])]) },
+      }, { onConflict: 'external_event_id', ignoreDuplicates: true });
+      if (auditError) throw auditError;
       throw new VoteReviewError('whatsapp_identity_conflict');
     }
     throw error;
   }
-  logResolvedParticipant(message, participant, identity);
+  logResolvedParticipant(message, participant);
 
-  const voterJid = identity.voterJid;
-  const occurredAt = eventTime(pollUpdate.senderTimestampMs);
-  const originalMessage = originalMessageOverride || reviveStoredMessage(dispatch.poll_message_json);
-  const aggregated = getAggregateVotesInPollMessage({ message: originalMessage, pollUpdates: [pollUpdate] }, sock?.user?.id);
-  const selectedLabel = aggregated.find(option => option.voters.length > 0)?.name ?? null;
-  const options = Array.isArray(dispatch.poll_options) ? dispatch.poll_options : [];
-  const selected = selectedLabel ? options.find(option => option.label === selectedLabel) : null;
-  const previous = await findVoteState(dispatch.auction_id, participant.id);
-  const stablePart = `${dispatch.poll_message_id}:${participant.id}:${pollUpdate.senderTimestampMs?.toString?.() ?? Date.now()}`.slice(0, 170);
-
-  if (!selected) {
-    if (!previous?.active) return;
-    const oldAmount = previous.amount;
-    const eventId = `wa-withdraw:${stablePart}`.slice(0, 200);
-    if (previous.is_buyout) {
-      await auditLateVote(dispatch.auction_id, participant.id, "BUYOUT_WITHDRAW_ATTEMPT", eventId, { voter_jid: voterJid, phone_e164: participant.phone_e164, display_name: participant.display_name, event_at: occurredAt });
-      return; // The immutable buyout and its accepted vote were not withdrawn.
-    } else {
-      try {
-        await processCommand({ type: "BID_WITHDRAWN", eventId, auctionId: dispatch.auction_id, participantId: participant.id, occurredAt });
-      } catch (error) {
-        const reason = String(error?.message || error);
-        if (reason.includes("withdrawal_window_expired")) {
-          await auditLateVote(dispatch.auction_id, participant.id, "BID_WITHDRAWN_AFTER_WINDOW", eventId, { voter_jid: voterJid, phone_e164: participant.phone_e164, display_name: participant.display_name, event_at: occurredAt, reason: "withdrawal_window_expired" });
-          return; // The database kept the accepted bid; do not clear its state.
-        }
-        if (reason.includes("auction_not_open") || reason.includes("deadline_expired")) {
-          const { data: auction, error: readError } = await db.from("auctions").select("scheduled_end_at").eq("id", dispatch.auction_id).maybeSingle();
-          if (readError) throw new Error(readError.message);
-          await auditLateVote(dispatch.auction_id, participant.id, "BID_WITHDRAWN_AFTER_CLOSE", eventId, { voter_jid: voterJid, phone_e164: participant.phone_e164, display_name: participant.display_name, event_at: occurredAt, reason });
-          const deadline = Date.parse(auction?.scheduled_end_at ?? "");
-          const provablyLate = Number.isFinite(deadline) && Date.parse(occurredAt) >= deadline;
-          // A source timestamp already past the deadline cannot withdraw a
-          // valid bid. Record the refusal and release this terminal event.
-          // A possibly timely event with an uncertain retry still needs review.
-          if (delivery.attempts > 0 && !provablyLate) return { review: true, reason: 'withdrawal_rejected_after_retry' };
-          console.log(`⚠️ Retirada recusada após encerramento: lote ${dispatch.poll_title ?? dispatch.auction_id}`);
-          return; // Do not overwrite the accepted vote state with a fake removal.
-        } else throw error;
+  const option = selection.option;
+  const withdrew = selection.kind === 'withdraw';
+  const amount = option ? Number(option.amount) : null;
+  const isBuyout = Boolean(option && (option.isBuyout || /ARREMATE/i.test(option.label) || option.label.includes('🔥')));
+  // Preserve the legacy command ID so a response lost during an upgrade
+  // can be reconciled against processed_commands without placing a bid twice.
+  const stablePart = `${dispatch.poll_message_id}:${participant.id}:${pollUpdate.senderTimestampMs}`.slice(0, 170);
+  const eventId = (withdrew ? `wa-withdraw:${stablePart}` : `wa-vote:${stablePart}:${amount}`).slice(0, 200);
+  const lot = String(dispatch.poll_title ?? '—').split('.')[0].trim() || '—';
+  const bidder = `participante ${participant.id.slice(0, 8)}`;
+  const { data, error } = await db.rpc('apply_whatsapp_auction_vote', {
+    p_dispatch_id: dispatch.id,
+    p_group_jid: message.key.remoteJid,
+    p_participant_id: participant.id,
+    p_voter_jid: identity.voterJid,
+    p_option_label: option?.label ?? null,
+    p_event_id: eventId,
+    p_occurred_at: occurredAt,
+    p_admin_user_id: ADMIN_USER_ID,
+  });
+  if (error) {
+    const reason = String(error.message ?? 'database_command_failed');
+    const closed = /auction_not_open|deadline_expired/.test(reason);
+    const expired = reason.includes('withdrawal_window_expired');
+    const buyoutRemoval = reason.includes('buyout_withdraw_attempt');
+    if (!closed && !expired && !buyoutRemoval && !/participant_not_eligible|stale_event|bid_increment_required/.test(reason)) {
+      if (/vote_timestamp_conflict|vote_identity_projection_conflict|vote_bid_origin_mismatch|vote_poll_context_mismatch|invalid_vote_option|invalid_event_time|event_id_conflict/.test(reason)) {
+        throw new VoteReviewError(reason);
       }
+      throw new Error(reason);
     }
-    await saveVoteState(previous, { auction_id: dispatch.auction_id, voter_jid: voterJid, participant_id: participant.id, option_label: null, amount: null, is_buyout: false, active: false, last_event_id: eventId, last_event_at: occurredAt });
-    console.log(`❌ Voto removido: ${participant.display_name} → ${oldAmount == null ? "—" : brl(oldAmount)}`);
-    if (!previous.is_buyout) await logCurrentLeader(dispatch.auction_id);
+    const rejectedType = buyoutRemoval ? 'BUYOUT_WITHDRAW_ATTEMPT'
+      : withdrew && expired ? 'BID_WITHDRAWN_AFTER_WINDOW'
+      : withdrew && closed ? 'BID_WITHDRAWN_AFTER_CLOSE'
+      : isBuyout && closed ? 'BUYOUT_LOST_RACE' : 'WHATSAPP_VOTE_REJECTED';
+    const payload = { voter_jid: identity.voterJid, phone_e164: participant.phone_e164,
+      display_name: participant.display_name, event_at: occurredAt, reason: reason.slice(0, 200) };
+    if (option) Object.assign(payload, { option: option.label, amount });
+    if (isBuyout && closed) {
+      const { data: auction, error: readError } = await db.from('auctions')
+        .select('winner_participant_id,final_price').eq('id', dispatch.auction_id).maybeSingle();
+      if (readError) throw readError;
+      Object.assign(payload, { winner_participant_id: auction?.winner_participant_id ?? null,
+        final_price: auction?.final_price ?? null });
+    }
+    let provablyLate = false;
+    if (withdrew && closed) {
+      const { data: auction, error: readError } = await db.from('auctions').select('scheduled_end_at')
+        .eq('id', dispatch.auction_id).maybeSingle();
+      if (readError) throw readError;
+      const deadline = Date.parse(auction?.scheduled_end_at ?? '');
+      provablyLate = Number.isFinite(deadline) && Date.parse(occurredAt) >= deadline;
+    }
+    await auditLateVote(dispatch.auction_id, participant.id, rejectedType, eventId, payload);
+    if (withdrew && closed && delivery.attempts > 0 && !provablyLate) {
+      return { review: true, reason: 'withdrawal_rejected_after_retry' };
+    }
+    if (!withdrew && delivery.attempts > 0) {
+      return { review: true, reason: reason.slice(0, 200) };
+    }
+    console.log(`⚠️ ${withdrew ? 'Retirada recusada' : 'Voto rejeitado'} · lote ${lot} · ${describeError(reason, 100)}`);
     return;
   }
 
-  if (previous?.active && previous.option_label === selected.label) return;
-  const amount = Number(selected.amount);
-  const isBuyout = Boolean(selected.isBuyout || /ARREMATE/i.test(String(selected.label)) || String(selected.label).includes("🔥"));
-  const type = isBuyout ? "BUYOUT_CONFIRMED" : previous?.active ? "BID_CHANGED" : "BID_PLACED";
-  const eventId = `wa-vote:${stablePart}:${amount}`.slice(0, 200);
-
-  try {
-    const result = await processCommand({ type, eventId, auctionId: dispatch.auction_id, participantId: participant.id, ...(isBuyout ? {} : { amount }), occurredAt });
-    await saveVoteState(previous, { auction_id: dispatch.auction_id, voter_jid: voterJid, participant_id: participant.id, option_label: selected.label, amount, is_buyout: isBuyout, active: true, last_event_id: eventId, last_event_at: occurredAt });
-    const contact = participant.phone_e164 ? ` (${participant.phone_e164})` : "";
-    if (isBuyout) {
-      console.log(`🏆 ARREMATE: ${participant.display_name}${contact} → ${brl(result?.auction?.final_price ?? amount)}`);
-      // The sale transaction persisted the announcement; delivery can retry independently.
-      auctionNoticeDrain.wake();
-      void auctionNoticeDrain.tick();
-    } else if (previous?.active) {
-      // Redução de lance = aviso global registrado (regra dos 3, decisão do
-      // operador: a PESSOA não recebe DM — só conta; aos 3 os admins são
-      // acionados). O terminal mostra quem, em qual enquete/lote e os preços.
-      const lot = String(dispatch.poll_title ?? "—").split(".")[0].trim() || "—";
-      const reduced = amount < Number(previous.amount);
-      console.log(`🔄 Voto alterado: ${participant.display_name}${contact} → ${brl(previous.amount)} → ${brl(amount)} · lote ${lot}${reduced ? " · ⚠️ redução: aviso global registrado" : ""}`);
-      await logCurrentLeader(dispatch.auction_id);
-    } else {
-      // 2026-10-08: re-oferta pós-retirada aparece no terminal com o valor
-      // retirado e a marca de redução (o aviso global é registrado pelo RPC;
-      // antes a redução só ficava visível quando o painel atualizava). O
-      // lookup espelha o do ADDITION C: último lance withdrawn do
-      // participante neste leilão — o lance novo (active) não entra.
-      const { data: withdrawnRows } = await db.from("bids")
-        .select("amount")
-        .eq("auction_id", dispatch.auction_id)
-        .eq("participant_id", participant.id)
-        .eq("status", "withdrawn")
-        .order("processed_at", { ascending: false })
-        .order("confirmation_order", { ascending: false })
-        .limit(1);
-      const withdrawnAmount = withdrawnRows?.[0]?.amount ?? null;
-      const lot = String(dispatch.poll_title ?? "—").split(".")[0].trim() || null;
-      console.log(describeVoteReceived({ displayName: participant.display_name, contact, amount, lot, withdrawnAmount }));
-      await logCurrentLeader(dispatch.auction_id);
-    }
-  } catch (error) {
-    const message = String(error?.message || error);
-    if (message.includes("auction_not_open") || message.includes("deadline_expired") || message.includes("participant_not_eligible") || message.includes("stale_event") || message.includes("bid_increment_required")) {
-      const rejectedType = isBuyout && message.includes("auction_not_open") ? "BUYOUT_LOST_RACE" : "WHATSAPP_VOTE_REJECTED";
-      const { data: closedAuction } = isBuyout ? await db.from("auctions").select("winner_participant_id,final_price,status").eq("id", dispatch.auction_id).maybeSingle() : { data: null };
-      await auditLateVote(dispatch.auction_id, participant.id, rejectedType, eventId, { voter_jid: voterJid, phone_e164: participant.phone_e164, display_name: participant.display_name, option: selected.label, amount, reason: message.slice(0, 300), winner_participant_id: closedAuction?.winner_participant_id ?? null, final_price: closedAuction?.final_price ?? null, event_at: occurredAt });
-      const label = isBuyout ? message.includes("auction_not_open") ? "🥈 ARREMATE posterior" : "⚠️ ARREMATE recusado" : "⚠️ Voto rejeitado";
-      console.log(`${label}: ${participant.display_name}${participant.phone_e164 ? ` (${participant.phone_e164})` : ""} → ${selected.label} · ${message.slice(0, 100)}`);
-      if (delivery.attempts > 0) return { review: true, reason: message.slice(0, 200) };
-      return;
-    }
-    throw error;
+  if (!['applied', 'unchanged', 'replayed', 'stale'].includes(data?.status)) throw new Error('invalid_vote_confirmation');
+  if (data.status !== 'applied') return;
+  if (data.type === 'BUYOUT_CONFIRMED') {
+    console.log(`🏆 ARREMATE: ${bidder} → ${brl(data.amount)} · lote ${lot}`);
+    auctionNoticeDrain.wake();
+    void auctionNoticeDrain.tick();
+    return;
   }
+  let action;
+  if (data.type === 'BID_WITHDRAWN') {
+    action = `❌ Voto removido: ${bidder} → ${brl(data.previousAmount)} · lote ${lot}`;
+  } else if (data.type === 'BID_CHANGED') {
+    action = `🔄 Voto alterado: ${bidder} → ${brl(data.previousAmount)} → ${brl(data.amount)} · lote ${lot}`;
+  } else {
+    action = describeVoteReceived({displayName: bidder, amount: data.amount, lot, withdrawnAmount: data.withdrawnAmount});
+  }
+  const leader = data.leader ? `participante ${data.leader.participantId.slice(0, 8)} → ${brl(data.leader.amount)}` : 'sem lances ativos';
+  console.log(`${action} | Maior lance: ${leader}`);
 }
 
 async function loadDispatchForPoll(pollMessageId) {
   const cached = pollMessageCache.get(pollMessageId);
   if(cached?.ready && cached.gamePoll)return {gamePoll:cached.gamePoll,cached};
   if (cached?.ready && cached.dispatch) return { dispatch: cached.dispatch, cached };
-  const primary = await db.from("whatsapp_dispatches").select("*").eq("poll_message_id", pollMessageId).maybeSingle();
+  const columns = 'id,auction_id,poll_message_id,poll_title,poll_options,poll_message_json';
+  const remember = dispatch => {
+    if (!dispatch.poll_message_json) return { dispatch, cached };
+    const entry = { dispatch: pollDispatchIdentity(dispatch), message: reviveStoredMessage(dispatch.poll_message_json), ready: true };
+    pollMessageCache.set(pollMessageId, entry);
+    trimPollMessageCache();
+    return { dispatch: entry.dispatch, cached: entry };
+  };
+  const primary = await db.from("whatsapp_dispatches").select(columns).eq("poll_message_id", pollMessageId).maybeSingle();
   if (primary.error) throw new Error(primary.error.message);
-  if (primary.data) return { dispatch: primary.data, cached };
-  const remote = await db.from("whatsapp_dispatches").select("*").eq("poll_remote_message_id", pollMessageId).maybeSingle();
+  if (primary.data) return remember(primary.data);
+  const remote = await db.from("whatsapp_dispatches").select(columns).eq("poll_remote_message_id", pollMessageId).maybeSingle();
   if (remote.error) throw new Error(remote.error.message);
-  if(remote.data)return {dispatch:remote.data,cached};
+  if(remote.data)return remember(remote.data);
   const game=await db.from('whatsapp_quick_polls').select('id,game_kind,options,correct_index,poll_message_json,winner_event_id,group:whatsapp_groups(group_jid)').eq('poll_message_id',pollMessageId).maybeSingle();
   if(game.error)throw new Error(game.error.message);
   if(game.data){
@@ -943,9 +901,17 @@ async function loadDispatchForPoll(pollMessageId) {
   return {dispatch:null,cached};
 }
 
-async function processIncomingPollMessage(message, contentOverride) {
-  voteInbox.enqueue(message, contentOverride ?? unwrapMessageContent(message?.message));
-  await voteInbox.drain();
+function requestVoteDrain() {
+  voteDrainRequested = true;
+  if (voteDrainRunning) return voteQueue;
+  voteDrainRunning = true;
+  voteQueue = voteQueue.catch(error => reportServiceError('Fila de votos', error)).then(async () => {
+    while (voteDrainRequested) {
+      voteDrainRequested = false;
+      await voteInbox.drainReady();
+    }
+  }).finally(() => { voteDrainRunning = false; });
+  return voteQueue;
 }
 
 async function applyIncomingPollMessage(message, delivery = {}) {
@@ -988,12 +954,10 @@ async function applyIncomingPollMessage(message, delivery = {}) {
   if (!dispatch?.poll_message_json && !loaded.cached?.message) {
     if (dispatch) throw new VoteNotReadyError();
     traceTestVote(message, 'enquete não localizada');
-    // Loga UMA vez por enquete por sessão (Set limitado): cada voto de cada
-    // participante disparava o warn de novo — dezenas de linhas idênticas.
+    // Untracked polls and polls already cleaned up need no production log.
     if (!unknownPollWarned.has(pollMessageId)) {
       if (unknownPollWarned.size >= 200) unknownPollWarned.clear();
       unknownPollWarned.add(pollMessageId);
-      console.warn(`Voto recebido para enquete desconhecida: ${pollMessageId}`);
     }
     return;
   }
@@ -1010,11 +974,10 @@ async function applyIncomingPollMessage(message, delivery = {}) {
 
   const decrypted = await decryptIncomingPollVote({ sock, message, content, pollMessage, pollKey });
   if (!decrypted) {
-    console.warn(`Atualização de enquete sem payload de voto: ${pollMessageId} — ignorada.`);
-    return;
+    throw new VoteReviewError('poll_vote_payload_missing');
   }
   traceTestVote(message, 'voto do leilão decifrado');
-  return await handlePollVote(dispatch, decrypted.pollUpdate, pollMessage, delivery);
+  return await handlePollVote(dispatch, decrypted.pollUpdate, pollMessage, delivery, message);
 }
 
 async function enrichParticipantFromMessage(message) {
@@ -1041,21 +1004,10 @@ async function enrichParticipantFromMessage(message) {
 async function handleIncomingMessages(messages) {
   for (const message of messages ?? []) {
     rememberMessageSender(message);
-    // CORREÇÃO DO VOTO (2026-09-29): o check era DIRETO em
-    // message.message.pollUpdateMessage — votos encapsulados em
-    // ephemeralMessage (grupos com mensagens temporárias) nunca eram
-    // reconhecidos como voto e morriam no fluxo de "mensagem comum".
-    const content = unwrapMessageContent(message?.message);
-    if (content?.pollUpdateMessage?.pollCreationMessageKey?.id) {
-      await processIncomingPollMessage(message, content);
-    } else {
-      // P-05: buffer da última figurinha por chat (o WhatsApp não expõe ID
-      // nenhum ao usuário) + comando !figurinha na MESMA conversa captura.
-      try { await maybeCaptureAnnouncementSticker(message); }
-      catch (error) { console.warn("Falha ao processar figurinha/comando:", describeError(error)); }
-      try { await enrichParticipantFromMessage(message); }
-      catch (error) { console.warn("Falha ao enriquecer participante por mensagem:", describeError(error)); }
-    }
+    try { await maybeCaptureAnnouncementSticker(message); }
+    catch (error) { reportServiceError('Falha ao processar figurinha/comando', error); }
+    try { await enrichParticipantFromMessage(message); }
+    catch (error) { reportServiceError('Falha ao enriquecer participante por mensagem', error); }
   }
 }
 
@@ -1249,15 +1201,13 @@ async function connect() {
   // Counts only: distinguish no inbound transport from undecryptable messages
   // and database processing, without logging contacts or message bodies.
   const ingress = { transport: 0, messages: 0, votes: 0, ciphertext: 0 };
-  let ingressLastLog = 0;
-  sock.ws.on('CB:message', () => { ingress.transport++; });
-  const ingressTimer = setInterval(() => {
-    const now = Date.now();
-    if (now - ingressLastLog < 60_000) return;
-    ingressLastLog = now;
-    console.log(`[recepção WhatsApp] ${JSON.stringify(ingress)}`);
-  }, 60_000);
-  ingressTimer.unref();
+  const countTransport = () => { ingress.transport++; };
+  let ingressTimer;
+  if (resourceDebug) {
+    sock.ws.on('CB:message', countTransport);
+    ingressTimer = setInterval(() => console.log(`[recepção WhatsApp] ${JSON.stringify(ingress)}`), 60_000);
+    ingressTimer.unref();
+  }
 
   // Fila persistente de disparos (Fase 3): sobe uma vez por processo, no
   // MESMO processo que é dono do socket. O Redis guarda os jobs entre
@@ -1274,7 +1224,7 @@ async function connect() {
       });
       console.log("🗂️  Fila de disparos persistente ativa (BullMQ/Redis).");
     } catch (error) {
-      console.warn(`Fila persistente indisponível (${error?.message || error}); usando envio direto.`);
+      console.warn(`Fila persistente indisponível (${describeError(error)}); usando envio direto.`);
       dispatchQueue = null;
     }
   }
@@ -1282,20 +1232,34 @@ async function connect() {
   sock.ev.on("contacts.upsert", contacts => contacts.forEach(rememberContact));
   sock.ev.on("contacts.update", contacts => contacts.forEach(rememberContact));
   sock.ev.on("messages.upsert", ({ messages }) => {
+    const ordinary = [];
+    let receivedVotes = false;
     // Persist ALL poll events synchronously before any enrichment/database
     // await. A failure for one message must not discard the rest of a batch.
     for (const message of messages ?? []) {
-      ingress.messages++;
-      if (message.messageStubType === 2) ingress.ciphertext++;
+      if (resourceDebug) {
+        ingress.messages++;
+        if (message.messageStubType === 2) ingress.ciphertext++;
+      }
       const content = unwrapMessageContent(message?.message);
-      if (content?.pollUpdateMessage) ingress.votes++;
-      if (content?.pollUpdateMessage) traceTestVote(message, 'evento recebido do WhatsApp');
+      if (!content?.pollUpdateMessage?.pollCreationMessageKey?.id) { ordinary.push(message); continue; }
+      if (resourceDebug) ingress.votes++;
+      rememberMessageSender(message);
+      traceTestVote(message, 'evento recebido do WhatsApp');
       try {
-        if (voteInbox.enqueue(message, content)) traceTestVote(message, 'voto gravado na fila');
+        if (voteInbox.enqueue(message, content, { notifyImmediately: false })) {
+          receivedVotes = true;
+          traceTestVote(message, 'voto gravado na fila');
+        }
       }
       catch (error) { reportServiceError('Falha ao guardar voto recebido; confira a fila local', error); }
     }
-    voteQueue = voteQueue.then(() => handleIncomingMessages(messages)).catch(error => console.error("Falha na fila de mensagens/votos:", describeError(error)));
+    if (receivedVotes) {
+      voteInbox.status();
+      void requestVoteDrain().catch(error => reportServiceError('Fila de votos', error));
+    }
+    if (ordinary.length) messageQueue = messageQueue.then(() => handleIncomingMessages(ordinary))
+      .catch(error => reportServiceError('Fila de mensagens', error));
   });
   sock.ev.on("connection.update", ({ connection, qr, lastDisconnect }) => {
     if (sock !== activeSocket) return;
@@ -1315,8 +1279,7 @@ async function connect() {
 // chegarem antes de soltar a figurinha + @all.
 const schedulerCycle = createSerialCycle(async () => {
         // Retry saved votes even when discovery or opening announcements fail.
-        voteQueue = voteQueue.catch(error => reportServiceError('Fila de votos', error)).then(() => voteInbox.drain());
-        await voteQueue;
+        await requestVoteDrain();
         const active = await hasPendingWork();
         if (active) await sendOpeningSequence();
         await Promise.all([
@@ -1346,6 +1309,9 @@ schedulerTimer = setInterval(() => {
     }
     if (connection === "close") {
       clearInterval(ingressTimer);
+      if (ingressTimer) activeSocket.ws.off('CB:message', countTransport);
+      groupMetadataCache.clear();
+      groupMetadataRequests.clear();
       socketReady = false;
       clearInterval(schedulerTimer);
       const code = lastDisconnect?.error?.output?.statusCode ?? lastDisconnect?.error?.data?.reason;
@@ -1381,6 +1347,6 @@ process.on("SIGINT", async () => {
 });
 
 connect().catch(error => {
-  console.error("Erro fatal:", error?.message || error);
+  console.error("Erro fatal:", describeError(error));
   process.exit(1);
 });

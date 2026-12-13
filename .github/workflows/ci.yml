@@ -77,6 +77,7 @@ jobs:
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/bot-work-discovery.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/bot-supervisor-control.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/withdrawal-minute.sql
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/atomic-whatsapp-vote.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/pending-vote-finalization.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/operation-health.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/operation-backup-status.sql

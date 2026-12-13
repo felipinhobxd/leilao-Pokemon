@@ -9,7 +9,8 @@ test('replacement sockets retry after consecutive failures and ignore old close 
   const sockets = [], retries = [];
   const context = vm.createContext({
     SESSION_DIR: 'unused', logger: {}, sock: null, schedulerTimer: null,
-    dispatchQueue: null, socketReady: false, queueEnabled: () => false,
+    dispatchQueue: null, socketReady: false, queueEnabled: () => false, resourceDebug: false,
+    groupMetadataCache: new Map(), groupMetadataRequests: new Map(),
     useMultiFileAuthState: async () => ({ state: {}, saveCreds() {} }),
     Browsers: { ubuntu: name => ['Ubuntu', name, 'test'] },
     makeWASocket: config => {

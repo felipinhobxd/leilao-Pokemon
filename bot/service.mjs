@@ -15,6 +15,7 @@ import { runBusinessBackup } from "./backup.mjs";
 import { createOperationHealth } from "./operation-health.mjs";
 import { createConnectionHistory } from "./connection-history.mjs";
 import { resolveBotResourceProfile } from "./resource-profile.mjs";
+import { createProcessMonitor, createContainerMonitor } from "./resource-monitor.mjs";
 const operationHealth = createOperationHealth();
 
 const required = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
@@ -42,11 +43,15 @@ const AUTO_GROUP_SYNC_MAX_AGE_MS = 6 * 60 * 60_000;
 const packageJson = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
 const BOT_VERSION = String(packageJson.version || "0.0.0");
 const RESOURCE_PROFILE = resolveBotResourceProfile();
+const resourceDebug = process.env.BOT_RESOURCE_DEBUG === '1';
+const supervisorResources = resourceDebug && createProcessMonitor();
+const containerResources = resourceDebug && createContainerMonitor();
 
 async function logSupervisorResources() {
-  const memory = process.memoryUsage();
   const mib = bytes => (bytes / (1024 * 1024)).toFixed(1);
-  console.info(`[memória supervisor] RSS=${mib(memory.rss)} MiB; heap=${mib(memory.heapUsed)}/${mib(memory.heapTotal)} MiB; external=${mib(memory.external)} MiB; arrayBuffers=${mib(memory.arrayBuffers)} MiB.`);
+  console.info(`[recursos supervisor] ${supervisorResources()}`);
+  const container = await containerResources();
+  if (container) console.info(`[recursos container] ${container}`);
   try {
     const disk = await statfs(here);
     const totalBytes = disk.blocks * disk.bsize;
@@ -57,8 +62,8 @@ async function logSupervisorResources() {
   }
 }
 
-const resourceMonitorTimer = setInterval(() => void logSupervisorResources(), RESOURCE_PROFILE.memoryLogIntervalMs);
-resourceMonitorTimer.unref?.();
+const resourceMonitorTimer = resourceDebug && setInterval(() => void logSupervisorResources(), RESOURCE_PROFILE.memoryLogIntervalMs);
+resourceMonitorTimer?.unref?.();
 
 if (!globalThis.WebSocket) globalThis.WebSocket = WebSocket;
 
@@ -152,11 +157,11 @@ async function publishState(patch = {}) {
   if (publishBusy) return;
   publishBusy = true;
   try {
-    const session = await readSessionInfo();
+    const session = runtime.status === 'connected' && runtime.accountJid ? null : await readSessionInfo();
     // Some migrated Baileys sessions retain registered=false even while the
     // socket is authenticated. A live connection is authoritative for the UI.
-    runtime.sessionActive = runtime.status === "connected" || session.sessionActive;
-    if (session.accountJid) runtime.accountJid = session.accountJid;
+    runtime.sessionActive = runtime.status === "connected" || session?.sessionActive === true;
+    if (session?.accountJid) runtime.accountJid = session.accountJid;
     const now = new Date().toISOString();
     const healthJson = JSON.stringify({ ...operationHealth.state, connection: connectionHistory.summary() });
     // Cancel the actual HTTP request after 10s; do not leave timed-out writes in flight.
@@ -301,7 +306,7 @@ async function startChild() {
   const instrument = pathToFileURL(path.join(here, "instrument.mjs")).href;
   // Keep the child heap within the host's memory budget. Cgroup limits are
   // detected automatically; BOT_MEMORY_PROFILE=low forces the 512 MiB profile.
-  console.log(`[memória] perfil=${RESOURCE_PROFILE.profile}; limite=${RESOURCE_PROFILE.memoryLimitMb ?? "desconhecido"} MiB; heap-filho=${RESOURCE_PROFILE.maxOldSpaceMb} MiB; semi-space=${RESOURCE_PROFILE.maxSemiSpaceMb} MiB.`);
+  if (resourceDebug) console.log(`[memória] perfil=${RESOURCE_PROFILE.profile}; limite=${RESOURCE_PROFILE.memoryLimitMb ?? "desconhecido"} MiB; heap-filho=${RESOURCE_PROFILE.maxOldSpaceMb} MiB; semi-space=${RESOURCE_PROFILE.maxSemiSpaceMb} MiB.`);
   const activeChild = spawn(process.execPath, [
     `--max-old-space-size=${RESOURCE_PROFILE.maxOldSpaceMb}`,
     `--max-semi-space-size=${RESOURCE_PROFILE.maxSemiSpaceMb}`,
@@ -332,7 +337,7 @@ async function startChild() {
     }
     if (code === 3) {
       desiredRunning = false;
-      void publishState({ status: 'error', lastError: 'Instale as migrations 20261028190535 e 20261028192328 antes de iniciar o bot 0.2.23 e depois use Reconectar.' });
+      void publishState({ status: 'error', lastError: 'Confira as migrations de entrega e de votos (20261213053940), depois use Reconectar.' });
       return;
     }
     if (code === 2) {
@@ -747,14 +752,14 @@ scheduleNightRestart();
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("uncaughtException", error => {
-  runtime.lastError = String(error?.stack || error).slice(0, 1000);
+  runtime.lastError = describeError(error, 1000);
   void publishState({ status: "error" });
-  console.error(error);
+  console.error("Exceção não capturada no supervisor:", runtime.lastError);
 });
 process.on("unhandledRejection", error => {
-  runtime.lastError = String(error?.stack || error).slice(0, 1000);
+  runtime.lastError = describeError(error, 1000);
   void publishState({ status: "error" });
-  console.error(error);
+  console.error("Rejeição não tratada no supervisor:", runtime.lastError);
 });
 
 // Installation scripts can be skipped by package managers. Verify/apply the
@@ -777,7 +782,7 @@ cleanupTimer.unref?.();
 backupTimer = setInterval(() => void dailyBackup(), 10 * 60_000);
 backupTimer.unref?.();
 console.log(`Supervisor iniciado. Worker: ${WORKER_ID} — versao ${BOT_VERSION}`);
-void logSupervisorResources();
+if (resourceDebug) void logSupervisorResources();
 // BOOT SYNC (2026-09-30): grupos desatualizados são sincronizados ANTES da
 // primeira conexão. Antes o fluxo era: conectar → matar 750ms depois →
 // sync ~90s → reconectar ~60s (o "✅ conectado" falso + espera de minutos

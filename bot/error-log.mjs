@@ -27,9 +27,15 @@ export function describeError(error, limit = 300) {
     text = text.replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/gi, " ");
   }
   text = text.replace(/\s+/g, " ").trim();
-  if (text === "[object Object]") {
-    try { text = JSON.stringify(error); } catch { text = "erro não serializável"; }
+  if (text === "[object Object]") text = typeof error?.code === 'string' ? `Erro ${error.code}` : 'Erro sem mensagem';
+  for (const name of ['SUPABASE_SERVICE_ROLE_KEY', 'REDIS_URL', 'DATABASE_URL']) {
+    const secret = process.env[name];
+    if (secret) text = text.replaceAll(secret, '[oculto]');
   }
+  text = text.replace(/\bBearer\s+[\w.-]+/gi, 'Bearer [oculto]')
+    .replace(/\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]+|sb_secret_[\w-]+)\b/g, '[oculto]')
+    .replace(/\b[a-z][a-z+.-]*:\/\/[^\s/@]+@/gi, '[credenciais ocultas]@')
+    .replace(/\b\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)\b/g, '[usuário WhatsApp]');
   if (!text) text = error instanceof Error ? error.constructor.name : typeof error;
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }

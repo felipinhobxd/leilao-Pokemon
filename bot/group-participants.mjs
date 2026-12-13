@@ -45,16 +45,16 @@ async function expandAliases(sock, values) {
   return aliases;
 }
 
-async function memberName(sock, member, aliases, contactNames, phoneE164) {
+async function memberName(sock, member, aliases, contactNames, phoneE164, ownAliases) {
   const cached = aliases.map(jid => contactNames?.get?.(jid)).find(Boolean);
   const metadata = member?.notify || member?.name || member?.verifiedName || member?.pushName || member?.username;
-  const ownAliases = await expandAliases(sock, [sock?.user?.id, sock?.user?.lid]);
+  ownAliases ??= await expandAliases(sock, [sock?.user?.id, sock?.user?.lid]);
   const isOwnAccount = aliases.some(alias => ownAliases.includes(alias));
   const ownName = isOwnAccount ? (sock?.user?.name || sock?.user?.notify || sock?.user?.verifiedName) : null;
   return String(cached || metadata || ownName || phoneE164 || "Participante WhatsApp").trim();
 }
 
-export async function identityFromGroupMember({ sock, member, contactNames = new Map() }) {
+export async function identityFromGroupMember({ sock, member, contactNames = new Map(), ownAliases }) {
   const aliases = await expandAliases(sock, [member?.id, member?.lid, member?.phoneNumber]);
   if (!aliases.length) return null;
 
@@ -62,7 +62,7 @@ export async function identityFromGroupMember({ sock, member, contactNames = new
   const lidJid = aliases.find(isLidJid) || null;
   const phoneE164 = phoneFromWhatsAppJid(phoneJid);
   const voterJid = phoneJid || lidJid || aliases[0];
-  const displayName = await memberName(sock, member, aliases, contactNames, phoneE164);
+  const displayName = await memberName(sock, member, aliases, contactNames, phoneE164, ownAliases);
 
   if (displayName && displayName !== "Participante WhatsApp") {
     for (const jid of aliases) contactNames?.set?.(jid, displayName);
@@ -77,18 +77,20 @@ export async function identityFromGroupMember({ sock, member, contactNames = new
   };
 }
 
-export async function syncGroupParticipants({ sock, groupJid, contactNames = new Map(), ensureParticipant }) {
+export async function syncGroupParticipants({ sock, groupJid, contactNames = new Map(), ensureParticipant, getMetadata, onError = () => {} }) {
   if (!sock?.groupMetadata) throw new Error("group_metadata_unavailable");
   if (typeof ensureParticipant !== "function") throw new Error("ensure_participant_required");
 
-  const metadata = await sock.groupMetadata(groupJid);
+  const metadata = await (getMetadata ? getMetadata(groupJid) : sock.groupMetadata(groupJid));
+  if (!metadata) throw new Error('group_metadata_unavailable');
   const members = Array.isArray(metadata?.participants) ? metadata.participants : [];
+  const ownAliases = await expandAliases(sock, [sock?.user?.id, sock?.user?.lid]);
   let synced = 0;
   let skipped = 0;
 
   for (const member of members) {
     try {
-      const identity = await identityFromGroupMember({ sock, member, contactNames });
+      const identity = await identityFromGroupMember({ sock, member, contactNames, ownAliases });
       if (!identity) {
         skipped += 1;
         continue;
@@ -97,8 +99,9 @@ export async function syncGroupParticipants({ sock, groupJid, contactNames = new
       // The connected WhatsApp account may be a real bidder. Do not exclude it.
       await ensureParticipant(identity);
       synced += 1;
-    } catch {
+    } catch (error) {
       skipped += 1;
+      onError(error);
     }
   }
 

@@ -48,6 +48,12 @@ A reconexão do Baileys continua sendo exclusiva de `connect()` + supervisor (`s
 
 Use Node.js 24+.
 
+Antes da atualização do bot, aplique `20261213053940_atomic_whatsapp_vote.sql` pelo
+procedimento de migrations do projeto. O bot verifica a revisão do banco antes
+de abrir o WhatsApp. Mantenha apenas uma instância ativa e preserve a pasta
+`bot/data/vote-inbox` durante a atualização. Votos indecifráveis, opções desconhecidas
+e eventos ambíguos vão para revisão na fila persistente.
+
 ### VPS com 512 MiB de RAM
 
 Configure `BOT_MEMORY_PROFILE=low` no arquivo de ambiente carregado pelo supervisor (na Wispbyte usada neste projeto, `/home/container/.env`). O perfil também é detectado automaticamente em hosts que expõem corretamente o limite cgroup de até 768 MiB.
@@ -56,18 +62,17 @@ O perfil de baixa memória limita o heap do processo Baileys a 160 MiB, reduz o 
 
 ### VPS com 1 GiB de armazenamento
 
-No perfil low-memory, os logs locais ficam por padrão limitados a 2 dias e o bot mantém apenas 1 backup local recente (o perfil padrão continua com 14 dias/30 cópias). Os backups confirmados no Supabase Storage seguem a retenção independente da nuvem (`BOT_BACKUP_CLOUD_KEEP`, padrão 7). Não apague manualmente `bot/data/vote-inbox`, `bot/sessao` ou `bot/backups` antes de confirmar que os votos foram processados e que existe um backup remoto confirmado.
+No perfil low-memory, os logs locais ficam por padrão limitados a 2 dias e o bot mantém apenas 1 backup local recente em `.json.gz` (o perfil padrão mantém 14 dias/30 cópias em `.json`). Os backups confirmados no Supabase Storage seguem a retenção independente da nuvem (`BOT_BACKUP_CLOUD_KEEP`, padrão 7). Não apague manualmente `bot/data/vote-inbox`, `bot/sessao` ou `bot/backups` antes de confirmar que os votos foram processados e que existe um backup remoto confirmado.
 
-A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Não reduza os limites da caixa de votos nem desative backups para tentar caber na RAM: isso pode comprometer lances e recuperação de dados. O limite de heap não equivale ao limite total de RSS; 512 MiB continua sendo um ambiente apertado, e o log periódico `[memória bot]` deve ser conferido durante leilões e backups. O limite de disco também depende do tamanho do checkout Git, da sessão, da caixa de votos e do backup em andamento. Não há garantia de estabilidade para qualquer volume de grupos ou dados sem medição real no host.
+A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Para medir na VPS, habilite temporariamente `BOT_RESOURCE_DEBUG=1` e, se necessário, `BOT_MEMORY_LOG_INTERVAL_SECONDS=60`. Os logs mostram RSS, heap, buffers e CPU separados por processo. Quando o Linux expõe cgroup v2, o supervisor também informa a RAM total, o pico, a cota de CPU e os períodos em que ela foi atingida. Compare o armazenamento com a cota do painel da Wispbyte, que inclui a sessão, a fila, os logs e o backup em andamento.
 
 ### Startup command da Wispbyte
 
-Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as dependências de `bot/`. Substitua o comando padrão completo por:
+Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as dependências de `bot/`. Para envio manual, execute `node scripts/package-whatsapp-bot.mjs` na raiz do checkout. Envie as pastas `bot/` e `lib/` do caminho exibido para `/home/container/`, junto da configuração e dos dados já presentes na VPS. Para o envio manual, copie o comando de inicialização a partir de `cd /home/container/bot`. As duas primeiras linhas atendem instalações vinculadas ao Git.
 
 ```sh
 if [ -f /home/container/.wispbyte/deploy.sh ]; then sh /home/container/.wispbyte/deploy.sh || exit 1; fi
 if [ -d /home/container/.git ] && [ "${AUTO_UPDATE:-0}" = "1" ]; then git -C /home/container pull --ff-only || exit 1; fi
-rm -rf /home/container/node_modules /home/container/.next
 cd /home/container/bot || exit 1
 LOCK_HASH="$(sha256sum package-lock.json | awk '{print $1}')" || exit 1
 if [ ! -d node_modules/@whiskeysockets/baileys ] || [ ! -f node_modules/.wispbyte-lock-hash ] || [ "$(cat node_modules/.wispbyte-lock-hash 2>/dev/null)" != "$LOCK_HASH" ]; then
@@ -76,7 +81,6 @@ if [ ! -d node_modules/@whiskeysockets/baileys ] || [ ! -f node_modules/.wispbyt
   printf '%s\n' "$LOCK_HASH" > node_modules/.wispbyte-lock-hash || exit 1
 fi
 rm -rf /tmp/wispbyte-npm-cache
-/usr/local/bin/npm cache clean --force >/dev/null 2>&1 || true
 if command -v du >/dev/null 2>&1; then
   echo "[disco] uso por pasta:"
   for target in /home/container/.git /home/container/bot/node_modules /home/container/bot/sessao /home/container/bot/data /home/container/bot/backups /home/container/bot/logs; do
@@ -86,7 +90,7 @@ fi
 exec /usr/local/bin/node --env-file=/home/container/.env service.mjs
 ```
 
-The two root directories removed above are generated Next.js dependencies/build output, unused because the panel is hosted on Vercel. The bot's own `node_modules`, `.env`, WhatsApp session, vote inbox and backups are preserved. The lockfile hash avoids reinstalling dependencies on every restart; changing `bot/package-lock.json` triggers `npm ci` automatically.
+O hash do lockfile evita reinstalar dependências a cada reinício. Alterar `bot/package-lock.json` aciona `npm ci`. Se a VPS já contém uma instalação do painel, confira o espaço de `/home/container/node_modules` e `/home/container/.next` separadamente.
 
 Set `BOT_MEMORY_PROFILE=low`, `BOT_LOG_RETENTION_DAYS=2` and `BOT_BACKUP_KEEP=1` in `/home/container/.env`. Keep `BOT_BACKUP_CLOUD_KEEP=7` so the remote confirmed copies remain independent from the one local VPS copy.
 
@@ -239,7 +243,7 @@ A abertura agora envia `mentionAll: true`, com validação de administrador para
 - Novo finalizador por lote e outbox whatsapp_auction_notices: fecha no prazo do banco e entrega resultados espaçados por pelo menos 15s/grupo, com locks, retry e messageId estável.
 - Após publicação completa de uma fila com ends_at, resumo com @all nativo e horário de Brasília. Falha de metadata/permissão mantém o aviso pendente; não informa sucesso sem a menção solicitada.
 - Supabase: fetch com timeout real e circuito de recuperação para fundo; erros HTML resumidos e repetidos no máximo uma vez por minuto/escopo. RPCs de lance e resolução do participante não são bloqueados apenas porque um heartbeat falhou. Sem replay automático de escritas.
-- Backup: snapshot consistente, leitura em blocos de 262144 caracteres, compressão Gzip nas cópias da nuvem. O JSON no disco local continua normal. Guard da limpeza reconhece .json e .json.gz. A política diária/retentiva e a questão de cobertura temporal P-19 permanecem.
+- Backup: snapshot consistente, leitura em blocos de 262144 caracteres e upload Gzip. No perfil de baixa memória, a mesma cópia compactada é usada no disco e na nuvem. A limpeza reconhece `.json` e `.json.gz`.
 - É preciso carregar a nova versão do supervisor e do processo filho; a API bloqueia novo horário comum enquanto o worker mais recente ainda informa versão anterior a 0.2.7. Não iniciar um segundo bot sobre a mesma sessão. Nenhum envio WhatsApp de teste foi feito nesta implementação.
 
 ## Diagnósticos no painel — 0.2.8

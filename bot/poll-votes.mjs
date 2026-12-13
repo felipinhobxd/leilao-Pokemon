@@ -1,4 +1,6 @@
 import { decryptPollVote } from "@whiskeysockets/baileys";
+import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 import { buildPollCryptoCandidates } from "./poll-identities.mjs";
 
 // O WhatsApp empacota atualizações de enquete (votos) em containers —
@@ -25,6 +27,26 @@ export function unwrapMessageContent(content) {
     content = wrapper.message;
   }
   return content;
+}
+
+// An authenticated empty selection is a removal. An unmatched digest is not.
+// Use the exact bytes instead of Baileys' display-oriented aggregation, which
+// can emit an Unknown label and converts binary hashes to UTF-8 strings.
+export function decodeAuctionSelection(vote, original, options, emptyPayloadAuthenticated) {
+  const selected = vote?.selectedOptions;
+  if (!Array.isArray(selected) || selected.length > 1) return { kind: 'invalid' };
+  if (selected.length === 0) return { kind: emptyPayloadAuthenticated ? 'withdraw' : 'invalid' };
+  const digest = selected[0];
+  if (!types.isUint8Array(digest) || digest.byteLength !== 32) return { kind: 'invalid' };
+  const content = unwrapMessageContent(original);
+  const published = content?.pollCreationMessage?.options ?? content?.pollCreationMessageV2?.options ?? content?.pollCreationMessageV3?.options;
+  if (!Array.isArray(published) || !Array.isArray(options)) return { kind: 'invalid' };
+  const matches = published.filter(option => typeof option?.optionName === 'string' &&
+    createHash('sha256').update(option.optionName).digest().equals(digest));
+  if (matches.length !== 1) return { kind: 'invalid' };
+  const mapped = options.filter(option => option?.label === matches[0].optionName);
+  if (mapped.length !== 1 || mapped[0].amount == null || !Number.isFinite(Number(mapped[0].amount))) return { kind: 'invalid' };
+  return { kind: 'bid', option: mapped[0] };
 }
 
 function numericTimestamp(value) {
@@ -65,6 +87,9 @@ export async function decryptIncomingPollVote({ sock, message, content, pollMess
         pollUpdate: {
           pollUpdateMessageKey: message.key,
           vote,
+          // A canonical empty PollVoteMessage has no plaintext bytes. A
+          // decoded default [] alone could come from unrecognized protobuf fields.
+          emptyPayloadAuthenticated: pollUpdate.vote.encPayload?.byteLength === 16,
           senderTimestampMs: numericTimestamp(pollUpdate.senderTimestampMs),
         },
         decryptContext: pair,

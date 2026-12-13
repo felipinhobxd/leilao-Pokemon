@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import {
   aesEncryptGCM,
   hmacSign,
   proto,
 } from "@whiskeysockets/baileys";
-import { decryptIncomingPollVote, unwrapMessageContent } from "./poll-votes.mjs";
+import { decodeAuctionSelection, decryptIncomingPollVote, unwrapMessageContent } from "./poll-votes.mjs";
 
-function encryptPollVote({ pollEncKey, pollMsgId, pollCreatorJid, voterJid, selectedOptions }) {
+function encryptPollVote({ pollEncKey, pollMsgId, pollCreatorJid, voterJid, selectedOptions, bytes }) {
   const sign = Buffer.concat([
     Buffer.from(pollMsgId),
     Buffer.from(pollCreatorJid),
@@ -20,9 +20,38 @@ function encryptPollVote({ pollEncKey, pollMsgId, pollCreatorJid, voterJid, sele
   const key = hmacSign(sign, key0, "sha256");
   const aad = Buffer.from(`${pollMsgId}\u0000${voterJid}`);
   const iv = randomBytes(12);
-  const plaintext = proto.Message.PollVoteMessage.encode({ selectedOptions }).finish();
+  const plaintext = bytes ?? proto.Message.PollVoteMessage.encode({ selectedOptions }).finish();
   return { encIv: iv, encPayload: aesEncryptGCM(plaintext, key, iv, aad) };
 }
+
+test('only a genuine empty authenticated payload can withdraw an auction vote', async () => {
+  const pollMsgId = 'auction-poll';
+  const pollCreatorJid = '15550000001@s.whatsapp.net';
+  const voterJid = '15550000002@s.whatsapp.net';
+  const pollEncKey = randomBytes(32);
+  const group = 'test@g.us';
+  const label = 'R$ 20,00';
+  const option = createHash('sha256').update(label).digest();
+  const original = { messageContextInfo:{messageSecret:pollEncKey}, pollCreationMessage:{options:[{optionName:label}]} };
+  const options = [{label, amount:20}];
+  const pollKey = {id:pollMsgId,remoteJid:group,fromMe:true};
+  const sock = {user:{id:pollCreatorJid}};
+  const cases = [
+    {selectedOptions:[option], expected:'bid'},
+    {selectedOptions:[Buffer.alloc(32)], expected:'invalid'},
+    {selectedOptions:[option, option], expected:'invalid'},
+    {bytes:Buffer.from([0x10,0x01]), expected:'invalid'},
+    {selectedOptions:[], expected:'withdraw'},
+  ];
+  for (const fixture of cases) {
+    const vote = encryptPollVote({pollEncKey,pollMsgId,pollCreatorJid,voterJid,...fixture});
+    const message = {key:{id:'new',remoteJid:group,participant:voterJid},
+      message:{pollUpdateMessage:{pollCreationMessageKey:pollKey,vote,senderTimestampMs:Date.now()}}};
+    const {pollUpdate} = await decryptIncomingPollVote({sock,message,pollMessage:original,pollKey});
+    assert.equal(decodeAuctionSelection(pollUpdate.vote, original, options, pollUpdate.emptyPayloadAuthenticated).kind, fixture.expected);
+  }
+  assert.equal(decodeAuctionSelection({selectedOptions:[new DataView(new ArrayBuffer(32))]},original,options).kind,'invalid');
+});
 
 test("manual self vote decrypts with creator LID and voter PN while fromMe=true", async () => {
   const pollMsgId = "3EB0SELFVOTE123";

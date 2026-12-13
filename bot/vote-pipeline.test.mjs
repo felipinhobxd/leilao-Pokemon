@@ -7,11 +7,13 @@ import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import { createVoteInbox, VoteNotReadyError, VoteReviewError } from './vote-inbox.mjs';
 import { handleGameVote } from './poll-game.mjs';
+import { decodeAuctionSelection } from './poll-votes.mjs';
+import { describeError } from './error-log.mjs';
 
 // Execute the real incoming-vote functions without importing index.mjs, which
 // starts the real socket. Only the cryptographic/network boundaries are mocked.
 const source = readFileSync(new URL('./index.mjs', import.meta.url), 'utf8');
-const incoming = source.slice(source.indexOf('async function processIncomingPollMessage('), source.indexOf('async function enrichParticipantFromMessage('));
+const incoming = source.slice(source.indexOf('async function applyIncomingPollMessage('), source.indexOf('async function enrichParticipantFromMessage('));
 function fixture(t, overrides = {}) {
   const path = mkdtempSync(join(tmpdir(), 'leilao-vote-pipeline-'));
   t.after(() => { assert.ok(path.startsWith(join(tmpdir(), 'leilao-vote-pipeline-'))); rmSync(path, { recursive: true, force: true }); });
@@ -19,6 +21,7 @@ function fixture(t, overrides = {}) {
   const poll = { id: 'game', game_kind: 'quiz', options: ['A', 'B'], correct_index: 0, group: { group_jid: 'test@g.us' } };
   const context = { VoteNotReadyError, VoteReviewError, pollMessageCache: new Map(), unknownPollWarned: new Set(),
     unwrapMessageContent: message => message, sock: {}, handleGameVote, traceTestVote() {},
+    decodeAuctionSelection, describeError, ADMIN_USER_ID: 'admin',
     resolveVoterIdentity: async update => ({ id: update.pollUpdateMessageKey.id }), ensureParticipant: async identity => identity,
     eventTime: value => new Date(value).toISOString(), auctionNoticeDrain: { wake() {} }, console: { warn() {} },
     loadDispatchForPoll: async () => ({ gamePoll: poll, cached: { message: {} } }),
@@ -26,6 +29,10 @@ function fixture(t, overrides = {}) {
       pollUpdateMessageKey: message.key, senderTimestampMs: content.pollUpdateMessage.senderTimestampMs } }), ...overrides };
   vm.createContext(context); vm.runInContext(incoming, context);
   context.voteInbox = createVoteInbox({ directory: path, now: () => clock, processVote: (message, delivery) => context.applyIncomingPollMessage(message, delivery) });
+  context.processIncomingPollMessage = async message => {
+    context.voteInbox.enqueue(message, message.message);
+    await context.voteInbox.drain();
+  };
   const message = id => ({ key: { id, remoteJid: 'test@g.us' }, message: { pollUpdateMessage: { pollCreationMessageKey: { id: 'poll' }, senderTimestampMs: clock } } });
   return { context, poll, message, advance: () => { clock += 5000; } };
 }
@@ -99,10 +106,10 @@ test('real finalizer uses a bounded deadline snapshot, guards pending polls and 
 test('real bid handler sends an expired retry to review instead of accepting it or reopening the auction', async t => {
   const calls = [], audits = []; let fail = true;
   const { context, message, advance } = fixture(t, {
-    loadDispatchForPoll: async () => ({ dispatch: { auction_id: 'auction', poll_message_id: 'poll', poll_message_json: {}, poll_options: [{ label: '10', amount: 10 }] }, cached: { message: {} } }),
+    loadDispatchForPoll: async () => ({ dispatch: { auction_id: 'auction', poll_message_id: 'poll', poll_message_json: {}, poll_options: [{ label: 'A', amount: 10 }] }, cached: { message: { pollCreationMessage: { options: [{optionName:'A'}] } } } }),
     resolveVoterIdentity: async () => ({ voterJid: 'person@lid' }), ensureParticipant: async () => ({ id: 'person', display_name: 'Pessoa' }),
-    logResolvedParticipant() {}, getAggregateVotesInPollMessage: () => [{ name: '10', voters: ['person'] }], findVoteState: async () => null,
-    processCommand: async command => { calls.push(command); if (fail) { fail = false; throw Error('network'); } throw Error('deadline_expired'); },
+    logResolvedParticipant() {},
+    db: {rpc: async (name, args) => { calls.push({name, ...args}); if (fail) { fail = false; throw Error('network'); } return {error:{message:'deadline_expired'}}; }},
     auditLateVote: async (...args) => audits.push(args), console: { log() {}, warn() {}, error() {} }, brl: String,
   });
   const handler = source.slice(source.indexOf('async function handlePollVote('), source.indexOf('async function loadDispatchForPoll('));
@@ -111,47 +118,85 @@ test('real bid handler sends an expired retry to review instead of accepting it 
   advance(); await context.voteInbox.drain();
   assert.equal(calls.length, 2); assert.deepEqual(calls[1], calls[0]);
   assert.equal(context.voteInbox.status().review, 1); assert.equal(audits.length, 1);
-  assert.ok(calls.every(command => command.type === 'BID_PLACED'), 'never opens/finalizes an auction to bypass its deadline');
+  assert.ok(calls.every(command => command.name === 'apply_whatsapp_auction_vote' && command.p_option_label === 'A'), 'never opens/finalizes an auction to bypass its deadline');
 });
 
 function withdrawalFixture(t, { networkFirst = false, deadline = '2026-10-26T03:59:59Z', buyout = false, readError = false } = {}) {
-  const calls = [], audits = [], saves = []; let failed = false;
+  const calls = [], audits = []; let failed = false;
   const f = fixture(t, {
     loadDispatchForPoll: async () => ({ dispatch: { auction_id: 'auction', poll_message_id: 'poll', poll_message_json: {} }, cached: { message: {} } }),
     resolveVoterIdentity: async () => ({ voterJid: 'person@lid' }), ensureParticipant: async () => ({ id: 'person', display_name: 'Pessoa' }),
-    logResolvedParticipant() {}, getAggregateVotesInPollMessage: () => [],
-    findVoteState: async () => ({ active: true, is_buyout: buyout, amount: 2 }),
-    saveVoteState: async (...args) => saves.push(args), logCurrentLeader: async () => {}, brl: String,
-    processCommand: async command => { calls.push(command); if (networkFirst && !failed) { failed = true; throw Error('network'); } throw Error('deadline_expired'); },
+    logResolvedParticipant() {}, brl: String,
+    decryptIncomingPollVote: async ({message,content}) => ({pollUpdate:{pollUpdateMessageKey:message.key,
+      vote:{selectedOptions:[]},emptyPayloadAuthenticated:true,senderTimestampMs:content.pollUpdateMessage.senderTimestampMs}}),
     auditLateVote: async (...args) => audits.push(args), console: { log() {}, warn() {}, error() {} },
-    db: { from: () => ({ select() { return this; }, eq() { return this; }, maybeSingle: async () => readError ? { error: { message: 'read unavailable' } } : { data: { scheduled_end_at: deadline } } }) },
+    db: { rpc: async (name, args) => {
+      calls.push({name,...args});
+      if (networkFirst && !failed) { failed = true; throw Error('network'); }
+      return {error:{message:buyout?'buyout_withdraw_attempt':'deadline_expired'}};
+    }, from: () => ({ select() { return this; }, eq() { return this; }, maybeSingle: async () => readError ? { error: { message: 'read unavailable' } } : { data: { scheduled_end_at: deadline } } }) },
   });
   vm.runInContext(source.slice(source.indexOf('async function handlePollVote('), source.indexOf('async function loadDispatchForPoll(')), f.context);
-  return { ...f, calls, audits, saves };
+  return { ...f, calls, audits };
 }
+
+test('an unknown digest and an untimed empty selection are retained without a financial call', async t => {
+  const unknown = withdrawalFixture(t);
+  unknown.context.decryptIncomingPollVote = async ({message,content}) => ({pollUpdate:{
+    pollUpdateMessageKey:message.key, vote:{selectedOptions:[Buffer.alloc(32)]},
+    senderTimestampMs:content.pollUpdateMessage.senderTimestampMs,
+  }});
+  await unknown.context.processIncomingPollMessage(unknown.message('unknown'));
+  assert.equal(unknown.calls.length, 0);
+  assert.equal(unknown.context.voteInbox.status().review, 1);
+  const untimed = withdrawalFixture(t);
+  const message = untimed.message('untimed');
+  delete message.message.pollUpdateMessage.senderTimestampMs;
+  await untimed.context.processIncomingPollMessage(message);
+  assert.equal(untimed.calls.length, 0);
+  assert.equal(untimed.context.voteInbox.status().review, 1);
+});
+
+test('lost acknowledgement of a committed withdrawal retries the same command without logging a second outcome', async t => {
+  const f = withdrawalFixture(t);
+  const calls = [], lines = [];
+  f.context.console.log = line => lines.push(line);
+  f.context.db.rpc = async (name, args) => {
+    calls.push({ name, args });
+    if (calls.length === 1) throw Error('response lost after commit');
+    return { data: { status: 'replayed' } };
+  };
+  await f.context.processIncomingPollMessage(f.message('committed'));
+  assert.equal(f.context.voteInbox.status().pending, 1);
+  f.advance();
+  await f.context.voteInbox.drain();
+  assert.deepEqual(calls, [calls[0], calls[0]]);
+  assert.deepEqual(lines, []);
+  assert.equal(f.context.voteInbox.status().pending, 0);
+});
 
 test('expired withdrawal is audited without pretending the accepted bid was removed', async t => {
   const f = withdrawalFixture(t); await f.context.processIncomingPollMessage(f.message('withdraw'));
-  assert.equal(f.audits[0][2], 'BID_WITHDRAWN_AFTER_CLOSE'); assert.equal(f.saves.length, 0);
+  assert.equal(f.audits[0][2], 'BID_WITHDRAWN_AFTER_CLOSE');
   assert.equal(f.context.voteInbox.status().pending, 0); assert.equal(f.context.voteInbox.status().review, 0);
 });
 
 test('withdrawal after one minute preserves the accepted bid and releases the durable event only after audit',async t=>{
   const f=withdrawalFixture(t);
-  f.context.processCommand=async()=>{throw Error('withdrawal_window_expired');};
+  f.context.db.rpc=async()=>({error:{message:'withdrawal_window_expired'}});
   await f.context.processIncomingPollMessage(f.message('withdraw-after-minute'));
-  assert.equal(f.audits[0][2],'BID_WITHDRAWN_AFTER_WINDOW');assert.equal(f.saves.length,0);
+  assert.equal(f.audits[0][2],'BID_WITHDRAWN_AFTER_WINDOW');
   assert.equal(f.context.voteInbox.status().pending,0);assert.equal(f.context.voteInbox.status().review,0);
 });
 
 test('one-minute refusal with lost audit acknowledgement retries without a duplicate or clearing the accepted bid',async t=>{
   const f=withdrawalFixture(t);
-  f.context.processCommand=async()=>{throw Error('withdrawal_window_expired');};
+  f.context.db.rpc=async()=>({error:{message:'withdrawal_window_expired'}});
   const audit=installActualAudit(f.context,{loseFirstResponse:true});
   await f.context.processIncomingPollMessage(f.message('withdraw-minute-audit-lost'));
   assert.equal(f.context.voteInbox.status().pending,1);
   f.advance();await f.context.voteInbox.drain();
-  assert.equal(audit.inserts,2);assert.equal(audit.reads,1);assert.equal(f.saves.length,0);
+  assert.equal(audit.inserts,2);assert.equal(audit.reads,1);
   assert.equal(f.context.voteInbox.status().pending,0);assert.equal(f.context.voteInbox.status().review,0);
 });
 
@@ -159,7 +204,7 @@ test('provably late withdrawal retry releases finalization without accepting the
   const f = withdrawalFixture(t, { networkFirst: true });
   await f.context.processIncomingPollMessage(f.message('withdraw')); assert.equal(f.context.voteInbox.finalizationGuard().pollIds.length, 1);
   f.advance(); await f.context.voteInbox.drain();
-  assert.equal(f.calls.length, 2); assert.deepEqual(f.calls[0], f.calls[1]); assert.equal(f.saves.length, 0);
+  assert.equal(f.calls.length, 2); assert.deepEqual(f.calls[0], f.calls[1]);
   assert.equal(f.context.voteInbox.status().pending, 0); assert.equal(f.context.voteInbox.status().review, 0);
   assert.deepEqual(f.context.voteInbox.finalizationGuard().pollIds, []);
 });
@@ -168,13 +213,12 @@ test('possibly timely withdrawal with failed delivery still requires review', as
   const f = withdrawalFixture(t, { networkFirst: true, deadline: '2026-10-26T04:00:01Z' });
   await f.context.processIncomingPollMessage(f.message('withdraw')); f.advance(); await f.context.voteInbox.drain();
   assert.equal(f.context.voteInbox.status().review, 1); assert.equal(f.context.voteInbox.finalizationGuard().pollIds.length, 1);
-  assert.equal(f.saves.length, 0);
 });
 
 function installActualAudit(context, { existing, readError, loseFirstResponse = false } = {}) {
   let stored = existing, inserts = 0, reads = 0;
   context.ADMIN_USER_ID = 'admin';
-  context.db = {from(table) {
+  context.db = {...context.db, from(table) {
     if (table === 'auctions') return {select(){return this;},eq(){return this;},maybeSingle:async()=>({data:{scheduled_end_at:'2026-10-26T03:59:59Z'}})};
     assert.equal(table, 'auction_events');
     return {
@@ -189,7 +233,7 @@ function installActualAudit(context, { existing, readError, loseFirstResponse = 
     };
   }};
   const start=source.indexOf('async function auditLateVote(');
-  vm.runInContext(source.slice(start,source.indexOf('async function ',start+1)),context);
+  vm.runInContext(source.slice(start,source.indexOf('function logResolvedParticipant(',start)),context);
   return {get stored(){return stored;},get inserts(){return inserts;},get reads(){return reads;}};
 }
 
@@ -201,7 +245,7 @@ test('lost audit acknowledgement replays through durable inbox without review or
   f.advance();await f.context.voteInbox.drain();
   assert.equal(audit.inserts,2);assert.equal(audit.reads,1);
   assert.equal(f.context.voteInbox.status().pending,0);assert.equal(f.context.voteInbox.status().review,0);
-  assert.equal(f.saves.length,0);assert.deepEqual(f.context.voteInbox.finalizationGuard().pollIds,[]);
+  assert.deepEqual(f.context.voteInbox.finalizationGuard().pollIds,[]);
 });
 
 test('audit collision requires matching event identity and vote; failed read cannot acknowledge', async()=>{
@@ -229,12 +273,12 @@ test('audit collision requires matching event identity and vote; failed read can
 
 test('unavailable deadline lookup cannot acknowledge a rejected withdrawal', async t => {
   const f = withdrawalFixture(t, { readError: true }); await f.context.processIncomingPollMessage(f.message('withdraw'));
-  assert.equal(f.context.voteInbox.status().pending, 1); assert.equal(f.audits.length, 0); assert.equal(f.saves.length, 0);
+  assert.equal(f.context.voteInbox.status().pending, 1); assert.equal(f.audits.length, 0);
 });
 
 test('attempt to remove an immutable buyout never clears the accepted vote state', async t => {
   const f = withdrawalFixture(t, { buyout: true }); await f.context.processIncomingPollMessage(f.message('withdraw'));
-  assert.equal(f.calls.length, 0); assert.equal(f.saves.length, 0); assert.equal(f.audits[0][2], 'BUYOUT_WITHDRAW_ATTEMPT');
+  assert.equal(f.calls.length, 1); assert.equal(f.audits[0][2], 'BUYOUT_WITHDRAW_ATTEMPT');
   assert.equal(f.context.voteInbox.status().pending, 0);
 });
 
@@ -279,6 +323,7 @@ test('dispatch opens the auction before publishing a votable WhatsApp poll', asy
         card:{name:'Carta de teste',image_url:null,extra_images:[]},
       }),
       trackedGroupJids:new Set(),
+      pollDispatchIdentity: value => value,
       POLL_AFTER_PHOTO_MS:0,
       buildAuctionCaption:()=> 'Leilão de teste',
       processCommand:async command=>{
@@ -353,17 +398,13 @@ test('vote diagnostic traces and identity details are disabled unless explicitly
     const context = {
       process: { env },
       console: { log: value => logs.push(value) },
-      uniqueUserJids: values => values,
-      isLidJid: value => value.endsWith('@lid'),
-      isPhoneJid: value => value.endsWith('@s.whatsapp.net'),
     };
     vm.createContext(context);
     vm.runInContext(`const voteDebugEnabled = process.env.BOT_VOTE_DEBUG === '1';
       const voteDebugGroup = process.env.BOT_VOTE_DEBUG_GROUP_JID?.trim();
       ${identityBlock}
-      logResolvedParticipant({ key: { remoteJid: 'test@g.us' } }, { display_name: 'Pessoa' }, {
-        aliases: ['123@lid', '5511999999999@s.whatsapp.net']
-      });`, context);
+      logResolvedParticipant({ key: { remoteJid: 'test@g.us' } },
+        { id: 'b6ec0589-0000-0000-0000-000000000000', display_name: 'Pessoa', phone_e164: '5511999999999' });`, context);
     return logs;
   }
   assert.deepEqual(runIdentity({}), [], 'LID/phone details stay hidden in normal operation');
@@ -371,6 +412,6 @@ test('vote diagnostic traces and identity details are disabled unless explicitly
     'identity details stay hidden without a target group');
   assert.deepEqual(runIdentity({ BOT_VOTE_DEBUG: '1', BOT_VOTE_DEBUG_GROUP_JID: 'other@g.us' }), [],
     'identity details stay hidden for groups outside the diagnostic target');
-  assert.equal(runIdentity({ BOT_VOTE_DEBUG: '1', BOT_VOTE_DEBUG_GROUP_JID: 'test@g.us' }).length, 1,
-    'identity details are available only for the explicitly selected test group');
+  assert.deepEqual(runIdentity({ BOT_VOTE_DEBUG: '1', BOT_VOTE_DEBUG_GROUP_JID: 'test@g.us' }),
+    ['[diagnóstico de voto] participante resolvido: b6ec0589'], 'diagnostics omit names and phone numbers');
 });

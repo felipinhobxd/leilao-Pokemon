@@ -28,3 +28,14 @@ Operador autorizou publicar as correções em `felipinhobxd/leilao-Pokemon` depo
 - Build/CI remotos e resultado de publicação devem ser lidos no commit/PR correspondente do GitHub; não confundir os testes locais acima com execução remota.
 
 O aviso de proteção contra senhas vazadas depende do plano Pro, conforme a interface do Supabase. Operador ciente; nenhum upgrade solicitado ou contratado.
+
+## Publicação confirmada
+
+- [PR 25](https://github.com/felipinhobxd/leilao-Pokemon/pull/25) integrado na main pelo commit `80d429801ba0ab6ace17359a83460dcee7b013bc` após a [CI do PR](https://github.com/felipinhobxd/leilao-Pokemon/actions/runs/49049516373) aprovada. Árvore da integração idêntica à versão aprovada.
+- Vercel confirmou a publicação desse commit. Conferência externa por GET: `/api/health` retornou 200 com `ok=true`; `/api/dashboard` e `/api/operations` retornaram 401 sem autenticação, como esperado.
+- Mensagens do painel e do cartão de proteção descrevem a retenção a partir do encerramento, conforme a função instalada.
+- Workspace principal atualizado para a main publicada, preservando sessão, fila, backups privados e alterações concorrentes (nenhuma detectada). Os dois arquivos locais `.backup` de package.json/lock permaneceram fora do Git.
+- Evidência privada da conferência do banco: `bot/backups/repair-evidence-20261212/supabase-release-check.jpg`. A limpeza mantém seu modo SECURITY DEFINER já existente e acesso de execução restrito; a função de backup continua SECURITY INVOKER. Não converter a limpeza para invoker para satisfazer uma verificação genérica: o esquema existente a define explicitamente assim.
+
+- A [CI da main integrada](https://github.com/felipinhobxd/leilao-Pokemon/actions/runs/49049851796) também passou. Após ajustar a descrição da retenção no cartão de proteção, mais seis cenários de navegador em desktop/celular passaram; somente texto alterado, sem mudança de regra.
+- Resultados temporários de Playwright são descartáveis e foram limpos por uma execução posterior. Comprovação final e logs adicionais ficam na pasta privada `bot/backups/repair-evidence-20261212/`, fora do diretório de saída dos testes. Código e cópias de negócio foram preservados.

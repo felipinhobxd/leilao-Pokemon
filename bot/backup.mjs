@@ -104,7 +104,7 @@ export async function uploadBackupFileToCloud(db, filePath, now = new Date(), ex
   const keep = backupRetention(process.env.BOT_BACKUP_CLOUD_KEEP, 7);
   const { data: listed } = await db.storage.from(BACKUP_BUCKET).list("backups", { limit: 100, sortBy: { column: "name", order: "desc" } });
   for (const stale of (listed ?? []).slice(keep)) {
-    if (!/^backup-\\d{8}-\\d{4}\\.json(?:\\.gz)?$/.test(String(stale.name))) continue;
+    if (!/^backup-\d{8}-\d{4}\.json(?:\.gz)?$/.test(String(stale.name))) continue;
     await db.storage.from(BACKUP_BUCKET).remove([`backups/${stale.name}`]);
   }
   return `backups/backup-${stamp}.json.gz`;
@@ -120,7 +120,7 @@ export async function runBusinessBackup(db, now = new Date()) {
   const profile = resolveBotResourceProfile();
   const keep = backupRetention(process.env.BOT_BACKUP_KEEP, profile.localBackupKeep);
   const files = readdirSync(BACKUPS_DIR)
-    .filter(name => /^backup-\\d{8}-\\d{4}\\.json$/.test(name))
+    .filter(name => /^backup-\d{8}-\d{4}\.json$/.test(name))
     .sort()
     .reverse();
   for (const stale of files.slice(keep)) {

@@ -7,10 +7,11 @@ import { appendFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from "no
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import util from "node:util";
+import { resolveBotResourceProfile } from "./resource-profile.mjs";
 
 const here = join(fileURLToPath(new URL(".", import.meta.url)));
 export const LOGS_DIR = join(here, "logs");
-const RETENTION_DAYS = Number(process.env.BOT_LOG_RETENTION_DAYS || 14);
+const RETENTION_DAYS = resolveBotResourceProfile().logRetentionDays;
 const PREFIX = process.env.BOT_LOG_PREFIX || "bot";
 
 let currentDay = "";

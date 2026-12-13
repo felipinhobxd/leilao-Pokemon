@@ -9,7 +9,7 @@
 // "business-backups", cria se não existir, retenção BOT_BACKUP_CLOUD_KEEP=7) —
 // o disco local deixa de ser o único ponto de guarda. Bucket privado + acesso
 // apenas com service key (o painel nunca tem a key).
-import { createReadStream, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createReadStream, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createGzip } from "node:zlib";
 import { Transform } from "node:stream";
 import { join } from "node:path";
@@ -114,11 +114,34 @@ export async function runBusinessBackup(db, now = new Date()) {
   const pad = value => String(value).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
   mkdirSync(BACKUPS_DIR, { recursive: true });
-  const path = join(BACKUPS_DIR, `backup-${stamp}.json`);
-  const { export_id, confirmationDigest, bytes } = await writeBusinessBackupFile(db, { filePath: path });
 
   const profile = resolveBotResourceProfile();
   const keep = backupRetention(process.env.BOT_BACKUP_KEEP, profile.localBackupKeep);
+  const existing = readdirSync(BACKUPS_DIR)
+    .filter(name => /^backup-\d{8}-\d{4}\.json$/.test(name))
+    .sort()
+    .reverse();
+  // Remove abandoned temporary exports from crashed processes, never a valid
+  // snapshot. A 24h age guard avoids touching a backup still being written.
+  for (const name of readdirSync(BACKUPS_DIR)) {
+    if (!/^backup-\d{8}-\d{4}\.json\.\d+\.[a-f0-9-]+\.tmp$/.test(name)) continue;
+    try {
+      if (Date.now() - statSync(join(BACKUPS_DIR, name)).mtimeMs > 24 * 60 * 60_000) {
+        rmSync(join(BACKUPS_DIR, name), { force: true });
+      }
+    } catch { /* best effort; a failed cleanup must not block the backup */ }
+  }
+  // Keep the newest previous valid local snapshot while building its
+  // replacement. This frees old copies before the temporary export consumes
+  // disk, yet preserves one known-good local recovery point if the new export
+  // fails or the cloud upload cannot be confirmed.
+  for (const stale of existing.slice(Math.max(0, keep - 1))) {
+    try { rmSync(join(BACKUPS_DIR, stale), { force: true }); } catch { /* best effort */ }
+  }
+
+  const path = join(BACKUPS_DIR, `backup-${stamp}.json`);
+  const { export_id, confirmationDigest, bytes } = await writeBusinessBackupFile(db, { filePath: path });
+
   const files = readdirSync(BACKUPS_DIR)
     .filter(name => /^backup-\d{8}-\d{4}\.json$/.test(name))
     .sort()

@@ -11,7 +11,7 @@ URL = os.environ['TEST_DATABASE_URL']
 assert urlparse(URL).path == '/leilao_test', 'Use a disposable leilao_test database'
 
 def sql(statement, check=True):
-    result = subprocess.run(['psql', URL, '-X', '-v', 'ON_ERROR_STOP=1', '-At', '-c', statement], text=True, capture_output=True)
+    result = subprocess.run(['psql', URL, '-X', '-v', 'ON_ERROR_STOP=1', '-qAt', '-c', statement], text=True, capture_output=True)
     if check and result.returncode:
         raise AssertionError(result.stderr)
     return result

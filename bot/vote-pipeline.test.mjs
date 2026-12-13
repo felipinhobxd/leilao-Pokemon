@@ -244,3 +244,73 @@ test('rejection audit must be acknowledged before a durable vote can be removed'
   vm.createContext(context); vm.runInContext(code, context);
   await assert.rejects(context.auditLateVote('auction', 'person', 'rejected', 'event', {}), /audit offline/);
 });
+
+
+test('dispatch opens the auction before publishing a votable WhatsApp poll', async t => {
+  const start=source.indexOf('async function sendDispatchInternal(');
+  const end=source.indexOf('\\nasync function sendDispatch(',start);
+  assert.ok(start>=0 && end>start,'sendDispatchInternal source is available');
+  const code=source.slice(start,end);
+
+  async function runDispatch({pollAlreadySent=false}={}) {
+    const order=[];
+    const dispatch={
+      id:'dispatch',status:'scheduled',
+      announcement_sent_at:'2026-12-13T00:00:00.000Z',
+      announcement_message_id:'announcement-id',
+      poll_message_id:'poll-id',poll_title:'Lote 1',
+      poll_options:[{label:'R$ 10',amount:10}],
+      poll_sent_at:pollAlreadySent?'2026-12-13T00:00:01.000Z':null,
+      poll_message_json:pollAlreadySent?{}:null,
+      poll_remote_message_id:pollAlreadySent?'poll-remote-id':null,
+    };
+    const builder={
+      update(){return this;},
+      eq(){return this;},
+      select(){return this;},
+      then(resolve,reject){return Promise.resolve({error:null}).then(resolve,reject);},
+      async single(){return {data:{...dispatch,status:'sent',poll_remote_message_id:dispatch.poll_remote_message_id||'poll-remote-id'},error:null};},
+    };
+    const context={
+      persistDispatchMessageIds:async value=>value,
+      fetchAuctionContext:async()=>({
+        group:{group_jid:'test@g.us',name:'Grupo de teste'},
+        auction:{id:'auction-id',status:'draft',dispatches:[]},
+        card:{name:'Carta de teste',image_url:null,extra_images:[]},
+      }),
+      trackedGroupJids:new Set(),
+      POLL_AFTER_PHOTO_MS:0,
+      buildAuctionCaption:()=> 'Leilão de teste',
+      processCommand:async command=>{
+        assert.equal(command.type,'AUCTION_OPEN');
+        order.push('open');
+        return {auction:{status:'open'}};
+      },
+      sock:{sendMessage:async(_jid,payload)=>{
+        assert.ok(payload.poll,'only the poll should be published in this fixture');
+        order.push('publish-poll');
+        return {key:{id:'poll-remote-id'},message:{messageContextInfo:{messageSecret:'secret'}}};
+      }},
+      db:{from:()=>builder},
+      serializeMessage:()=>({messageContextInfo:{messageSecret:'secret'}}),
+      dispatchPollSecret:()=> 'secret',
+      pollMessageCache:new Map(),
+      trimPollMessageCache:()=>{},
+      syncPublicationProjection:async()=>{},
+      reportServiceError:()=>{},
+      auctionNoticeDrain:{wake:()=>{}},
+      drainPendingPollVotes:async()=>order.push('drain'),
+      syncAuctionGroup:async()=>{},
+      dispatchMessageId:()=> 'extra-id',
+      console:{log:()=>{}},
+    };
+    vm.createContext(context);
+    vm.runInContext(code,context);
+    await context.sendDispatchInternal(dispatch);
+    return order;
+  }
+
+  assert.deepEqual(await runDispatch(),['open','publish-poll','drain']);
+  assert.deepEqual(await runDispatch({pollAlreadySent:true}),['open','drain'],
+    'a retry must open a draft auction whose poll was already sent before an interruption');
+});

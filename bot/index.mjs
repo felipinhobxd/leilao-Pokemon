@@ -158,7 +158,9 @@ const voteInbox = createVoteInbox({
       traceTestVote(message, result?.review ? 'encaminhado para revisão' : 'tratamento concluído');
       return result;
     } catch (error) {
-      traceTestVote(message, error?.deferred ? 'aguardando publicação' : 'falha no tratamento');
+      traceTestVote(message, error?.deferred
+        ? 'aguardando publicação'
+        : `falha no tratamento: ${describeError(error, 500)}`);
       throw error;
     }
   }),

@@ -79,6 +79,9 @@ export function resolveBotResourceProfile({
     maxOldSpaceMb,
     maxSemiSpaceMb,
     memoryLogIntervalMs: finiteNumber(env.BOT_MEMORY_LOG_INTERVAL_SECONDS, 300, 60, 3600) * 1000,
+    diskLogIntervalMs: finiteNumber(env.BOT_DISK_LOG_INTERVAL_SECONDS, 600, 60, 3600) * 1000,
+    logRetentionDays: finiteNumber(env.BOT_LOG_RETENTION_DAYS, lowMemory ? 2 : 14, 1, lowMemory ? 4 : 30),
+    localBackupKeep: finiteNumber(env.BOT_BACKUP_KEEP, lowMemory ? 1 : 30, 1, lowMemory ? 2 : 30),
     cacheLimits: Object.freeze(cacheLimits),
   });
 }

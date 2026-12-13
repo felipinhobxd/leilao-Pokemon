@@ -14,7 +14,9 @@ O painel roda em Next.js/Vercel, o Supabase guarda os dados, e um bot Node.js/Ba
 
 Dê dois cliques em **`Iniciar Leilao Pokemon.bat`** na pasta do projeto. Ele inicia o bot e abre o [painel](https://leilaopokemon.vercel.app) depois de confirmar a conexão com o WhatsApp. Mantenha a janela aberta; **Ctrl+C** encerra o processo iniciado por ela.
 
-No terminal, execute `npm run start` na raiz para iniciar o conjunto completo. Se uma instância antiga já estiver usando a sessão, encerre-a antes de iniciar outra. **Nunca rode dois bots com a mesma sessão.**
+No terminal, execute `npm run start:bot` para iniciar só o bot e abrir o painel publicado, ou `npm run start` para iniciar também o painel local. Se uma instância antiga já estiver usando a sessão, encerre-a antes de iniciar outra. **Nunca rode dois bots com a mesma sessão.**
+
+O atalho reutiliza um supervisor compatível já aberto e aguarda três confirmações consecutivas da conexão local. Ele não encerra uma instância antiga automaticamente. [Detalhes do iniciador](docs/agent/43_WINDOWS_BOT_LAUNCHER.md).
 
 Para conectar um telefone novo, abra **Central WhatsApp** no painel e leia o QR em *WhatsApp → Aparelhos conectados → Conectar aparelho*.
 
@@ -62,5 +64,7 @@ npm run check
 ```
 
 Logs: `bot/logs/`. Se o Supabase estiver indisponível, o bot pode adiar avisos e a limpeza automática; a limpeza exige backup na nuvem confirmado.
+
+Reparo de 12/12/2026: bot 0.2.27, recebimento de votos corrigido, consultas de participantes reduzidas e backup completo em blocos com conferência SHA-256. [Resultado e limites da verificação](docs/agent/46_BOUNDED_BACKUP_LIVE_REPAIR.md).
 
 A [documentação técnica](docs/agent/00_INDEX.md) reúne arquitetura, segurança, migrations, diagnósticos e histórico de validações. Leia a [auditoria das migrations](docs/agent/13_MIGRATION_AUDIT.md) antes de aplicar alterações em produção.

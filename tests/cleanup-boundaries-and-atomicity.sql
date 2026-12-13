@@ -11,7 +11,8 @@ insert into public.auctions(id,card_id,status,starting_price,started_at,ended_at
  ('20000000-0000-0000-0000-'||lpad((890+i)::text,12,'0'))::uuid,
  (case when i in(2,3,5) then 'open' when i=6 then 'review_required' when i in(7,9) then 'draft' when i=8 then 'cancelled' else 'closed' end)::public.auction_status,
  1,case when i in(7,9) then null else now()-interval '20 hours' end,
- case when i in(1,2,3,4,8,10) then now()-interval '1 minute' else null end,
+ case when i=1 then now()-interval '11 hours 59 minutes'
+      when i in(2,3,4,8,10) then now()-interval '12 hours 1 minute' else null end,
  now()-interval '20 hours',
  case when i=2 then 'buyout' when i=3 then 'highest_bid' else null end
  from generate_series(1,10)i;
@@ -22,7 +23,7 @@ insert into public.whatsapp_dispatches(auction_id,group_id,scheduled_at,poll_opt
  case when i in(7,9) then null when i=1 then now()-interval '11 hours 59 minutes' else now()-interval '12 hours 1 minute' end,
  case when i=7 then null else now()-interval '13 hours' end
  from generate_series(1,9)i;
--- Case 10 is a terminal legacy item, without a dispatch: old start is fallback.
+-- Case 10 is a terminal legacy item with a closure time and no dispatch.
 insert into public.bids(auction_id,participant_id,amount)
  select ('30000000-0000-0000-0000-'||lpad((890+i)::text,12,'0'))::uuid,'10000000-0000-0000-0000-000000000089',2 from unnest(array[2,3])i;
 update public.auctions set status='sold',winner_participant_id='10000000-0000-0000-0000-000000000089',final_price=2

@@ -1,6 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readBusinessBackup} from '../lib/business-backup.mjs';
+import {readBusinessBackup,MAX_BACKUP_BYTES} from '../lib/business-backup.mjs';
+import {createHash} from 'node:crypto';
+
+test('ordered snapshot checksum detects corruption even when byte counts match',async()=>{
+  const payload='a'.repeat(262143)+'😊'+'tail',characters=Array.from(payload);
+  const pieces=[characters.slice(0,262144).join(''),characters.slice(262144).join('')];
+  const manifest=createHash('sha256');for(const piece of pieces)manifest.update(createHash('sha256').update(piece).digest('hex'));
+  const checksum=manifest.digest('hex');let corrupt=false;
+  const db={rpc(name,args){return {async abortSignal(){
+    if(name==='prepare_business_backup')return {data:{id:'snapshot',characters:characters.length,bytes:Buffer.byteLength(payload),checksum_scheme:'sha256-chunks-v1',checksum}};
+    if(name==='read_business_backup_chunk'){const part=pieces[(args.p_offset-1)/262144];return {data:corrupt?part.replace(/^a/,'b'):part};}return {};
+  }}}};
+  const result=await readBusinessBackup(db,{asBuffer:true});assert.equal(result.payload.toString(),payload);assert.equal(result.confirmationDigest,checksum);
+  corrupt=true;await assert.rejects(readBusinessBackup(db),/backup_checksum_mismatch/);
+});
+
+test('large snapshot metadata above the old 100 MB limit reaches the bounded chunk reader',async()=>{
+  const db={rpc(name){return {async abortSignal(){
+    if(name==='prepare_business_backup')return {data:{id:'large',characters:110_000_000,bytes:110_000_000}};
+    if(name==='read_business_backup_chunk')return {error:{code:'42501',message:'fixture stop'}};
+    return {};
+  }}}};
+  await assert.rejects(readBusinessBackup(db),/backup_chunk_unavailable/);
+  const tooLarge={rpc(){return {async abortSignal(){return {data:{id:'huge',characters:MAX_BACKUP_BYTES+1,bytes:MAX_BACKUP_BYTES+1}};}}}};
+  await assert.rejects(readBusinessBackup(tooLarge),/backup_metadata_invalid/);
+});
+
+test('a lost read-only chunk retries without preparing a second snapshot and returns UTF-8 bytes',async()=>{
+  const payload='Pokémon 😊', chars=Array.from(payload);let preparations=0,reads=0;
+  const db={rpc(name,args){return {async abortSignal(){
+    if(name==='prepare_business_backup'){preparations++;return {data:{id:'snapshot',characters:chars.length,bytes:Buffer.byteLength(payload)}};}
+    if(name==='read_business_backup_chunk'){
+      reads++;if(reads===1)return {error:{message:'TypeError: fetch failed'}};
+      return {data:chars.slice(args.p_offset-1,args.p_offset-1+args.p_length).join('')};
+    }return {};
+  }}}};
+  const backup=await readBusinessBackup(db,{chunkCharacters:3,asBuffer:true});
+  assert.ok(Buffer.isBuffer(backup.payload));assert.equal(backup.payload.toString(),payload);assert.equal(preparations,1);
+});
 
 test('snapshot chunks use PostgreSQL Unicode offsets and are discarded after reading',async()=>{
   const payload=JSON.stringify({exported_at:'now',tables:{cards:[{name:'Pikachu 😊 ação'}]}}),characters=Array.from(payload),calls=[];

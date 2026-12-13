@@ -18,6 +18,7 @@ export default function WhatsAppPage(){
   const [db]=useState(createPublicSupabaseClient); const [ready,setReady]=useState(false); const [session,setSession]=useState<Session|null>(null); const [bot,setBot]=useState<BotData>({worker:null,online:false,canControl:false}); const [groups,setGroups]=useState<Group[]>([]); const [defaultGroupId,setDefaultGroupId]=useState(""); const [dispatches,setDispatches]=useState<Dispatch[]>([]); const [advanced,setAdvanced]=useState(false); const [busy,setBusy]=useState(false); const [error,setError]=useState(""); const [notice,setNotice]=useState("");
   async function authFetch(url:string,init?:RequestInit){const {data}=await db.auth.getSession();if(!data.session)throw new Error("Entre primeiro no painel.");return fetch(url,{...init,cache:"no-store",headers:{...init?.headers,Authorization:`Bearer ${data.session.access_token}`}})}
   const [now,setNow]=useState(Date.now);
+  const [statusError,setStatusError]=useState("");
   const loading = useRef(false);
   const identity = useRef<string | null>(null);
   async function load(statusOnly = false){
@@ -33,13 +34,19 @@ export default function WhatsAppPage(){
         throw new Error(body.error??"Falha ao carregar WhatsApp.");
       }
       setBot(statusOnly?body:body.botStatus);
+      setStatusError("");
       if(!statusOnly){setGroups(body.groups??[]);setDefaultGroupId(body.groups?.find((g:Group)=>g.is_default)?.id??"");setDispatches(body.dispatches??[]);}
       setReady(true);
+    } catch (error) {
+      if(identity.current===userId) {
+        setStatusError(error instanceof Error ? error.message : "Falha ao consultar o status do bot.");
+        setReady(true);
+      }
     } finally { loading.current=false; }
   }
   useEffect(()=>{
     const {data:listener}=db.auth.onAuthStateChange((_e,next)=>{
-      if(identity.current!==(next?.user.id??null)){setBot({worker:null,online:false,canControl:false});setGroups([]);setDispatches([]);setDefaultGroupId("");}
+      if(identity.current!==(next?.user.id??null)){setBot({worker:null,online:false,canControl:false});setGroups([]);setDispatches([]);setDefaultGroupId("");setStatusError("");}
       identity.current=next?.user.id??null;setSession(next);
       if(!next){setReady(true);setBot({worker:null,online:false,canControl:false});setGroups([]);setDispatches([]);}
     });
@@ -47,12 +54,12 @@ export default function WhatsAppPage(){
   },[db]);
   useEffect(()=>{
     if(!session)return;
-    const reload=()=>{if(!document.hidden){void load().catch(e=>{setError(e.message);setReady(true)});}};
+    const reload=()=>{if(!document.hidden)void load()};
     reload();
     // Frequent status updates keep QR/offline detection responsive. Groups and
     // dispatches have their own slower reconciliation instead of 3 polls/5s.
     let tick=0;
-    const timer=setInterval(()=>{setNow(Date.now());if(!document.hidden)void load(++tick%6!==0).catch(()=>undefined)},5000);
+    const timer=setInterval(()=>{setNow(Date.now());if(!document.hidden)void load(++tick%6!==0)},5000);
     window.addEventListener("focus",reload);
     return()=>{clearInterval(timer);window.removeEventListener("focus",reload)};
   },[session?.user.id]);
@@ -66,11 +73,21 @@ export default function WhatsAppPage(){
   // Estados desconectados nunca exibem grupos, fila ou dados operacionais.
   // Em waiting_qr exibimos somente o QR necessário para vincular o WhatsApp.
   if(!connected) {
-    const waitingQr = worker?.status === "waiting_qr";
+    const waitingQr = online && worker?.status === "waiting_qr" && !statusError;
+    const connectionMessage = statusError
+      ? "Falha ao consultar a Central WhatsApp."
+      : !worker
+        ? "Nenhum bot registrado."
+        : !online
+          ? "Bot sem sinal recente."
+          : waitingQr
+            ? "O WhatsApp está aguardando autenticação."
+            : "O bot está online. Status do WhatsApp: " + botStatusLabel(worker.status) + ".";
     return <main id="main-content" tabIndex={-1} className="shell">
-      <header className="topbar"><div><p className="eyebrow">CENTRAL DO BOT</p><h1>WhatsApp</h1><p className="muted">{waitingQr ? "O WhatsApp está aguardando autenticação." : "O WhatsApp não está conectado."}</p></div><div className="actions"><Link className="button-link" href="/auctions/new">＋ Novo leilão</Link><Link className="button-link" href="/">← Painel</Link></div></header>
+      <header className="topbar"><div><p className="eyebrow">CENTRAL DO BOT</p><h1>WhatsApp</h1><p className="muted">{connectionMessage}</p></div><div className="actions"><Link className="button-link" href="/auctions/new">＋ Novo leilão</Link><Link className="button-link" href="/">← Painel</Link></div></header>
+      {statusError&&<p className="alert" role="alert">{statusError}</p>}
       {error&&<p className="alert" role="alert">{error}</p>}{notice&&<p className="notice" role="status">{notice}</p>}
-      {bot.canControl && worker && online && <section className="panel"><h2>Recuperar conexão</h2><p className="muted">O programa está online. Solicite uma nova conexão sem abrir outra instância do bot.</p><button disabled={busy} onClick={()=>void command("reconnect")}>{busy?"Solicitando…":"Reconectar WhatsApp"}</button></section>}
+      {bot.canControl && worker && online && !statusError && <section className="panel"><h2>Recuperar conexão</h2><p className="muted">O programa está online. Solicite uma nova conexão sem abrir outra instância do bot.</p><button disabled={busy} onClick={()=>void command("reconnect")}>{busy?"Solicitando…":"Reconectar WhatsApp"}</button></section>}
       <section className="panel">
         <div className="panel-title"><div><p className="eyebrow">{waitingQr ? "AGUARDANDO QR" : "AGUARDANDO CONEXÃO"}</p><h2>{waitingQr ? "Conecte o WhatsApp" : "Nenhum WhatsApp conectado"}</h2></div>{worker?.version&&<span className="status-pill">v{worker.version}</span>}</div>
         {waitingQr
@@ -87,6 +104,7 @@ export default function WhatsAppPage(){
   const dot=connected?"🟢":online?"🟡":"🔴"; const selected=groups.find(g=>g.id===defaultGroupId);
   return <main id="main-content" tabIndex={-1} className="shell">
     <header className="topbar"><div><p className="eyebrow">CENTRAL DO BOT</p><h1>WhatsApp</h1><p className="muted">Status, conexão, grupo padrão e fila de publicações. Os leilões são criados pelo botão “Novo leilão”.</p></div><div className="actions"><Link className="button-link" href="/auctions/new">＋ Novo leilão</Link><Link className="button-link" href="/">← Painel</Link></div></header>
+    {statusError&&<p className="alert" role="alert">Falha ao atualizar a Central WhatsApp. {statusError}</p>}
     {error&&<p className="alert" role="alert">{error}</p>}{notice&&<p className="notice" role="status">{notice}</p>}
     <section className="panel"><div className="panel-title"><div><p className="eyebrow">WHATSAPP BOT</p><h2>{dot} {worker?botStatusLabel(worker.status):"Worker não instalado"}</h2>{!online&&<p className="muted">O worker está offline. O painel não consegue iniciar um PC desligado.</p>}</div><span className="status-pill">{worker?.version?`v${worker.version}`:"sem versão"}</span></div>
       <div className="stats-grid"><div className="stat-card"><span>Conta</span><strong>{worker?.accountJid??"—"}</strong></div><div className="stat-card"><span>Sessão</span><strong>{worker?.sessionActive?"Ativa":"Não autenticada"}</strong></div><div className="stat-card"><span>Última atividade</span><strong>{when(worker?.heartbeatAt)}</strong></div><div className="stat-card"><span>Grupos sincronizados</span><strong>{when(worker?.groupsSyncedAt)}</strong></div></div>

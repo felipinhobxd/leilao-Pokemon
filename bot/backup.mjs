@@ -20,7 +20,7 @@ const here = join(fileURLToPath(new URL(".", import.meta.url)));
 export const BACKUPS_DIR = join(here, "backups");
 export const BACKUP_BUCKET = "business-backups";
 
-export async function uploadBackupToCloud(db, payload, now = new Date(), exportId) {
+export async function uploadBackupToCloud(db, payload, now = new Date(), exportId, confirmationDigest) {
   if (!exportId) throw new Error('backup_export_id_missing');
   const { data: buckets } = await db.storage.listBuckets();
   if (!Array.isArray(buckets) || !buckets.some(bucket => bucket.name === BACKUP_BUCKET)) {
@@ -38,7 +38,7 @@ export async function uploadBackupToCloud(db, payload, now = new Date(), exportI
   // Register its digest/size/version before authorizing any automatic cleanup.
   const confirmed = await db.rpc('confirm_business_backup', {
     p_export_id: exportId,
-    p_payload_sha256: createHash('sha256').update(payload, 'utf8').digest('hex'),
+    p_payload_sha256: confirmationDigest ?? createHash('sha256').update(payload, 'utf8').digest('hex'),
     p_object_name: `backups/backup-${stamp}.json.gz`,
     p_compressed_bytes: compressed.length,
   }).abortSignal(AbortSignal.timeout(10_000));
@@ -55,7 +55,7 @@ export async function uploadBackupToCloud(db, payload, now = new Date(), exportI
 }
 
 export async function runBusinessBackup(db, now = new Date()) {
-  const { payload, export_id } = await readBusinessBackup(db);
+  const { payload, export_id, confirmationDigest } = await readBusinessBackup(db,{asBuffer:true});
   const pad = value => String(value).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
   mkdirSync(BACKUPS_DIR, { recursive: true });
@@ -71,7 +71,7 @@ export async function runBusinessBackup(db, now = new Date()) {
   }
   let cloudPath = null;
   try {
-    cloudPath = await uploadBackupToCloud(db, payload, now, export_id);
+    cloudPath = await uploadBackupToCloud(db, payload, now, export_id, confirmationDigest);
   } catch (reason) {
     // Nuvem é complemento: falha dela NUNCA derruba o backup local diário.
     console.warn("Backup: falha ao subir para o Storage (fica só o local):", reason?.message || reason);

@@ -1,6 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createSupabaseFetch,createErrorReporter} from './supabase-resilience.mjs';
+import {createSupabaseFetch,createErrorReporter,withVoteDatabasePriority} from './supabase-resilience.mjs';
+
+test('Supabase-specific database timeout 544 opens the outage circuit',async()=>{
+  const fetcher=createSupabaseFetch({now:()=>0,fetchImpl:async()=>new Response('',{status:544})});
+  assert.equal((await fetcher('https://test.supabase.co/storage/v1/object')).status,544);
+  await assert.rejects(fetcher('https://test.supabase.co/background'),/aguardando/);
+});
+
+test('all steps of a vote bypass a background circuit, without leaking priority to other jobs', async () => {
+  let calls = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const fetcher = createSupabaseFetch({now:()=>0,fetchImpl:async()=>{
+    calls++; return new Response('',{status:calls===1?521:200});
+  }});
+  await fetcher('https://test.supabase.co/status');
+  const vote = withVoteDatabasePriority(async () => {
+    await gate;
+    return fetcher('https://test.supabase.co/rest/v1/whatsapp_vote_state');
+  });
+  await assert.rejects(fetcher('https://test.supabase.co/background'),/aguardando/);
+  release(); assert.equal((await vote).status,200);
+  assert.equal(calls,2);
+});
+
+test('a failed backup neither pauses live traffic nor resets an existing outage', async () => {
+  const fetcher = createSupabaseFetch({now:()=>0,fetchImpl:async url=> {
+    if (url.includes('prepare_business_backup')) throw Error('snapshot timeout');
+    return new Response('', {status:200});
+  }});
+  await assert.rejects(fetcher('https://test.supabase.co/rest/v1/rpc/prepare_business_backup'), /snapshot timeout/);
+  assert.equal((await fetcher('https://test.supabase.co/rest/v1/whatsapp_bot_workers')).status,200);
+  let fail = true;
+  const paused = createSupabaseFetch({now:()=>0,fetchImpl:async()=>new Response('',{status:fail?521:200})});
+  await paused('https://test.supabase.co/rest/v1/whatsapp_bot_workers');
+  fail = false;
+  await paused('https://test.supabase.co/rest/v1/rpc/prepare_business_backup');
+  await assert.rejects(paused('https://test.supabase.co/rest/v1/whatsapp_bot_workers'), /aguardando/);
+});
 
 test('outage circuit pauses calls, probes once, and recovers without replaying writes',async()=>{
   let now=0,calls=0,status=521;

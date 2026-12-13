@@ -1,5 +1,5 @@
 import "./file-logger.mjs";
-import "./session-guard.mjs";
+import { setLocalStatusReader } from "./session-guard.mjs";
 import { finiteNumber } from './numeric-config.mjs';
 import { spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
@@ -44,6 +44,7 @@ const BOT_VERSION = String(packageJson.version || "0.0.0");
 if (!globalThis.WebSocket) globalThis.WebSocket = WebSocket;
 
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+  db: { retry: false },
   auth: { persistSession: false, autoRefreshToken: false },
   global:{fetch:createSupabaseFetch({onHealth: ok => operationHealth.database(ok)})},
 });
@@ -95,6 +96,13 @@ const runtime = {
   groupsSyncedAt: null,
   sessionActive: false,
 };
+
+let localConnected = false;
+setLocalStatusReader(() => ({
+  status: runtime.status === 'connected' && !localConnected ? 'reconnecting' : runtime.status,
+  ready: localConnected && runtime.status === 'connected' && desiredRunning && !shuttingDown &&
+    Boolean(child && child.exitCode === null && !child.killed && !plannedStops.has(child)) && !automaticSyncBusy,
+}));
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -166,6 +174,11 @@ async function loadPreviousWorkerState() {
   if (data?.groups_synced_at) runtime.groupsSyncedAt = data.groups_synced_at;
   if (data?.account_jid) runtime.accountJid = data.account_jid;
   operationHealth.restore(data?.operational_health);
+  const previousBackupFailure = data?.operational_health?.backup;
+  if (previousBackupFailure?.status === 'failed') {
+    const failedAt = Date.parse(previousBackupFailure.at);
+    if (Number.isFinite(failedAt)) backupRetryAfter = Math.min(Date.now() + BACKUP_RETRY_COOLDOWN_MS, failedAt + BACKUP_RETRY_COOLDOWN_MS);
+  }
 }
 
 function decodeQrMarker(line) {
@@ -199,6 +212,7 @@ function handleChildLine(line, isError = false) {
   if (!line) return;
   if (!isError && decodeQrMarker(line)) return;
   if (!isError && line.startsWith('__LEILAO_CONNECTION__')) {
+    localConnected = false;
     try {
       const value = JSON.parse(line.slice('__LEILAO_CONNECTION__'.length));
       if (desiredRunning && !shuttingDown && !plannedStops.has(child)) connectionHistory.disconnect(value);
@@ -215,6 +229,7 @@ function handleChildLine(line, isError = false) {
   }
 
   if (line.includes("✅ WhatsApp conectado")) {
+    localConnected = true;
     connectionHistory.connected();
     runtime.status = "connected";
     runtime.connectedAt = new Date().toISOString();
@@ -228,8 +243,10 @@ function handleChildLine(line, isError = false) {
       setTimeout(() => void syncGroupsWithRestart(true), 750);
     }
   } else if (line.includes("Reconectando em") || line.includes("Conexão encerrada")) {
+    localConnected = false;
     if (desiredRunning) void publishState({ status: "reconnecting" });
   } else if (line.includes("Erro 440")) {
+    localConnected = false;
     runtime.lastError = line.slice(0, 1000);
     void publishState({ status: "error" });
   } else if (isError && /(erro|falha|error)/i.test(line)) {
@@ -257,6 +274,7 @@ function scheduleRestart() {
 async function startChild() {
   await ensureBotAdminUserId();
   if (child || !desiredRunning || shuttingDown) return;
+  localConnected = false;
   runtime.status = runtime.sessionActive ? "connecting" : "starting";
   runtime.lastError = null;
   await publishState();
@@ -282,6 +300,7 @@ async function startChild() {
   });
 
   activeChild.on("exit", (code, signal) => {
+    localConnected = false;
     if (child === activeChild) child = null;
     if (!plannedStops.has(activeChild) && desiredRunning && !shuttingDown) connectionHistory.processExit(code);
     if (shuttingDown) return;
@@ -309,6 +328,7 @@ async function startChild() {
 }
 
 async function stopChild() {
+  localConnected = false;
   if (!child) return;
   const activeChild = child;
   plannedStops.add(activeChild);
@@ -714,6 +734,9 @@ process.on("unhandledRejection", error => {
   console.error(error);
 });
 
+// Installation scripts can be skipped by package managers. Verify/apply the
+// known dependency fixes before spawning the process that imports Baileys.
+await import('./patch-baileys.mjs');
 await loadPreviousWorkerState();
 await publishState({ status: "starting" });
 heartbeatTimer = setInterval(() => void publishState(), HEARTBEAT_MS);

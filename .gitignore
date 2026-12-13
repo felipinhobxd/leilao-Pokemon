@@ -9,6 +9,7 @@ out
 *.tsbuildinfo
 sessao/
 bot/sessao/
+/bot/sessao-*/
 
 bot/data/
 

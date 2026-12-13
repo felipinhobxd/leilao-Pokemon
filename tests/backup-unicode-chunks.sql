@@ -13,7 +13,7 @@ do $$ declare eid uuid:=gen_random_uuid(); meta jsonb; data text; expected text;
   expected:=substring(data from start_pos for 50);
   if public.read_business_backup_chunk(eid,start_pos,50)<>expected then raise exception 'unicode_cross_boundary_read'; end if;
  end loop;
- if encode(sha256(convert_to(data,'UTF8')),'hex')<>(select payload_sha256 from public.business_backup_receipts where export_id=eid) then raise exception 'unicode_digest_changed'; end if;
+ if (select encode(sha256(convert_to(string_agg(encode(sha256(convert_to(c.content,'UTF8')),'hex'),'' order by position),'UTF8')),'hex') from public.business_backup_export_chunks c where export_id=eid)<>(select payload_sha256 from public.business_backup_receipts where export_id=eid) then raise exception 'unicode_digest_changed'; end if;
  perform public.discard_business_backup(eid);
 end $$;
 reset role;

@@ -55,6 +55,7 @@ jobs:
             echo "Applying $migration"
             psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
           done
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/audit-presence.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/participant-identities.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/auction.sql
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/auction-warnings.sql
@@ -127,4 +128,4 @@ jobs:
         with:
           node-version: 24
       - name: Web and bot process lifecycle
-        run: node --test tests/start-all.test.mjs
+        run: node --test tests/start-all.test.mjs tests/bot-launcher.test.mjs

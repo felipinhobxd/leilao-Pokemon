@@ -18,7 +18,7 @@ test('actual local backup preserves the new copy and all previous copies with in
       resolveBotResourceProfile:()=>({localBackupKeep:30}),
       writeBusinessBackupFile:async(_db,{filePath})=>{written=filePath;return {bytes:2,export_id:'fixture'};},
       join:path.join,BACKUPS_DIR:'FICTIONAL-DIRECTORY',mkdirSync(){},
-      readdirSync:()=>['backup-20261026-1200.json','backup-20261027-1200.json',path.basename(written)],
+      readdirSync:()=>['backup-20261026-1200.json','backup-20261027-1200.json',...(written?[path.basename(written)]:[])],
       rmSync:file=>removed.push(file),uploadBackupFileToCloud:async()=> 'fixture-cloud',Buffer,console:{warn(){}}});
     vm.runInContext(source.slice(source.indexOf('export async function runBusinessBackup')).replace('export async function','async function'),context);
     const result=await context.runBusinessBackup({},new Date('2026-10-28T12:00:00Z'));
@@ -84,4 +84,25 @@ test('streamed cloud backup uploads gzip bytes and confirms their exact size', a
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+
+test('low-memory backup prunes old local copies before writing but keeps the newest valid recovery point', async () => {
+  const removed=[]; let written=false;
+  const files=['backup-20261210-1200.json','backup-20261211-1200.json','backup-20261212-1200.json'];
+  const context=vm.createContext({
+    process:{env:{BOT_BACKUP_KEEP:'1'}},Date,backupRetention,
+    resolveBotResourceProfile:()=>({localBackupKeep:1}),
+    writeBusinessBackupFile:async()=>{written=true;assert.deepEqual(files,['backup-20261212-1200.json']);throw new Error('simulated disk full');},
+    join:path.join,BACKUPS_DIR:'FICTIONAL-DIRECTORY',mkdirSync(){},
+    readdirSync:()=>[...files],
+    statSync:()=>({mtimeMs:0}),
+    rmSync:file=>{removed.push(path.basename(file));const i=files.indexOf(path.basename(file));if(i>=0)files.splice(i,1);},
+    uploadBackupFileToCloud:async()=>null,Buffer,console:{warn(){}},
+  });
+  vm.runInContext(source.slice(source.indexOf('export async function runBusinessBackup')).replace('export async function','async function'),context);
+  await assert.rejects(context.runBusinessBackup({},new Date('2026-12-13T12:00:00Z')),/simulated disk full/);
+  assert.equal(written,true);
+  assert.deepEqual(removed,['backup-20261210-1200.json','backup-20261211-1200.json']);
+  assert.deepEqual(files,['backup-20261212-1200.json']);
 });

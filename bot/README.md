@@ -66,6 +66,11 @@ No perfil low-memory, os logs locais ficam por padrão limitados a 2 dias e o bo
 
 A fila durável de votos, a finalização protegida e os backups automáticos permanecem habilitados. Para medir na VPS, habilite temporariamente `BOT_RESOURCE_DEBUG=1` e, se necessário, `BOT_MEMORY_LOG_INTERVAL_SECONDS=60`. Os logs mostram RSS, heap, buffers e CPU separados por processo. Quando o Linux expõe cgroup v2, o supervisor também informa a RAM total, o pico, a cota de CPU e os períodos em que ela foi atingida. Compare o armazenamento com a cota do painel da Wispbyte, que inclui a sessão, a fila, os logs e o backup em andamento.
 
+Quando o Supabase informa que o backup do dia não cobre os registros elegíveis
+à limpeza de 12 horas, o supervisor gera uma nova cópia confirmada na nuvem e
+tenta a limpeza mais uma vez. A nova tentativa passa pelas mesmas verificações
+de cobertura, prazos e avisos pendentes.
+
 ### Startup command da Wispbyte
 
 Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as dependências de `bot/`. Para envio manual, execute `node scripts/package-whatsapp-bot.mjs` na raiz do checkout. Envie as pastas `bot/` e `lib/` do caminho exibido para `/home/container/`, junto da configuração e dos dados já presentes na VPS. Para o envio manual, copie o comando de inicialização a partir de `cd /home/container/bot`. As duas primeiras linhas atendem instalações vinculadas ao Git.

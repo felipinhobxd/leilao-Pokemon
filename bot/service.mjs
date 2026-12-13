@@ -608,21 +608,21 @@ async function dailyBackup() {
   }
 }
 
-// Rotina de exclusão de leilões antigos: retenção fixa de 12 horas. Roda no máximo
-// 1x/hora e só é autorizada depois de um backup na nuvem feito no mesmo dia.
-// O objetivo é evitar outra perda de histórico por variável de ambiente antiga.
-async function ensureCloudBackupForCleanup(now = new Date()) {
+// A daily receipt proves a copy exists. The cleanup RPC separately verifies
+// that the copy covers the exact rows it would remove.
+async function ensureCloudBackupForCleanup(now = new Date(), { refresh = false } = {}) {
   const today = await getTodayKey(now);
-  if (lastBackupDay === today) return true;
-  if (backupBusy || shuttingDown || backupRetryBlocked()) return false;
+  if (shuttingDown) return false;
+  if (!refresh && lastBackupDay === today) return 'existing';
+  if (backupBusy || backupRetryBlocked()) return false;
   backupBusy = true;
   try {
-    if (await hasTodaysCloudBackup(now)) {
+    if (!refresh && await hasTodaysCloudBackup(now)) {
       operationHealth.backup('success', null, true);
       lastBackupDay = today;
       clearBackupFailure();
       console.log(`Backup de segurança já existe na nuvem: ${today}`);
-      return true;
+      return 'existing';
     }
     operationHealth.backup('running');
     const result = await runBusinessBackup(db, now);
@@ -631,7 +631,7 @@ async function ensureCloudBackupForCleanup(now = new Date()) {
     lastBackupDay = today;
     clearBackupFailure();
     console.log(`Backup de segurança antes da limpeza: ${result.cloudPath}`);
-    return true;
+    return 'created';
   } catch (error) {
     markBackupFailure();
     console.error("Limpeza bloqueada: backup na nuvem indisponível.", describeError(error));
@@ -642,35 +642,52 @@ async function ensureCloudBackupForCleanup(now = new Date()) {
   }
 }
 
-async function cleanupOldAuctions() {  if (cleanupBusy || shuttingDown) return;
+async function runAuctionCleanup() {
+  // Retenção fixa de 12 horas. Uma variável antiga no .env não muda o corte.
+  const { data, error } = await db.rpc("cleanup_old_auctions", { p_hours: 12 });
+  if (error) throw error;
+  if (!data?.deleted || !Number.isSafeInteger(data.deleted.auctions)) {
+    throw new Error("invalid_cleanup_confirmation");
+  }
+  return data;
+}
+
+async function cleanupOldAuctions() {
+  if (cleanupBusy || shuttingDown) return;
   const now = Date.now();
   if (now - lastCleanupAttempt < 60 * 60_000) return;
   lastCleanupAttempt = now;
   cleanupBusy = true;
   try {
-    if (!(await ensureCloudBackupForCleanup(new Date(now)))) {
+    const backup = await ensureCloudBackupForCleanup(new Date(now));
+    if (shuttingDown) return;
+    if (!backup) {
       operationHealth.cleanup('blocked','backup_unavailable');
       console.warn("Limpeza de leilões antigos adiada: não foi possível confirmar o backup na nuvem do dia.");
       return;
     }
-    // Retenção fixa: 12 horas (era 24h — pedido do operador, 2026-10-05). O antigo
-    // BOT_CLEANUP_DAYS é ignorado de propósito, para um .env local antigo (por
-    // exemplo, 30 dias) não impedir a limpeza de 12h.
-    const hours = 12;
-    const { data, error } = await db.rpc("cleanup_old_auctions", { p_hours: hours });
-    if (error) {
-      console.warn("Limpeza de leilões antigos falhou:", describeError(error));
-      operationHealth.cleanup('failed','cleanup_failed');
-      return;
+    let data = await runAuctionCleanup();
+    if (data.blocked && backup === 'existing' && (
+      data.reason === 'backup_coverage_incomplete' || data.reason === 'confirmed_cloud_backup_missing'
+      || data.reason === 'daily_cloud_backup_missing'
+    )) {
+      operationHealth.cleanup('blocked', data.reason);
+      // Refresh once for this run. The second RPC still enforces the same
+      // coverage, deadline and locking rules. A busy database is never a
+      // reason to export another snapshot.
+      const refreshed = await ensureCloudBackupForCleanup(new Date(), { refresh: true });
+      if (shuttingDown || refreshed !== 'created') return;
+      data = await runAuctionCleanup();
     }
-    const deleted = data?.deleted ?? {};
+    const { deleted } = data;
     const total = Object.values(deleted).reduce((sum, count) => sum + Number(count ?? 0), 0);
-    operationHealth.cleanup(data?.blocked ? 'blocked' : 'completed',data?.reason,total);
+    operationHealth.cleanup(data.blocked ? 'blocked' : 'completed', data.reason, total);
+    if (data.blocked) console.warn("Limpeza de leilões antigos adiada:", data.reason);
     if (total > 0) {
-      console.log(`Limpeza de leilões antigos (${data?.cutoff ?? "12h"}): ${total} registro(s) removido(s) —`, JSON.stringify(deleted));
+      console.log(`Limpeza de leilões antigos (${data.cutoff ?? "12h"}): ${total} registro(s) removido(s) —`, JSON.stringify(deleted));
     }
   } catch (error) {
-    console.warn("Limpeza de leilões antigos falhou:", error?.message || error);
+    console.warn("Limpeza de leilões antigos falhou:", describeError(error));
     operationHealth.cleanup('failed','cleanup_failed');
   } finally {
     cleanupBusy = false;

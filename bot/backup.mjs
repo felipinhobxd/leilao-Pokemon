@@ -84,7 +84,7 @@ export async function uploadBackupFileToCloud(db, filePath, now = new Date(), ex
     const { error } = await db.storage.from(BACKUP_BUCKET).upload(
       `backups/backup-${stamp}.json.gz`,
       meter,
-      { contentType: "application/gzip", upsert: true, duplex: "half" }
+      { contentType: "application/gzip", upsert: false, duplex: "half" }
     );
     if (error) throw new Error(error.message);
   } catch (error) {

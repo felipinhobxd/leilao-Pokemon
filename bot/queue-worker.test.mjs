@@ -7,6 +7,7 @@ import {
   processDispatchJob,
   queueEnabled,
   redisOptions,
+  startQueueWorker,
 } from "./queue-worker.mjs";
 
 function fakeJob({ dispatchId = "d-1", attempts = 25, attemptsMade = 0 } = {}) {
@@ -140,4 +141,16 @@ test("job sem dispatchId e' ignorado", async () => {
   const deps = makeDeps({});
   await processDispatchJob({ data: {} }, deps);
   assert.equal(deps.sent.length, 0);
+});
+
+
+test("disabled Redis queue does not load the optional worker runtime", async () => {
+  const original = process.env.REDIS_URL;
+  delete process.env.REDIS_URL;
+  try {
+    assert.equal(await startQueueWorker({}), null);
+  } finally {
+    if (original === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = original;
+  }
 });

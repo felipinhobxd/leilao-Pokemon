@@ -35,7 +35,7 @@ test('actual cloud backup confirms the upload but never prunes with invalid clou
     async list(){return {data:[{name:'backup-20261028-1200.json.gz'},{name:'backup-20261027-1200.json.gz'}]};},
     async remove(names){removed.push(...names);return {};},
   };}},rpc(){return {async abortSignal(){confirmed=true;return {data:true};}};}};
-  const fn=source.slice(source.indexOf('export async function uploadBackupToCloud'),source.indexOf('export async function runBusinessBackup'));
+  const fn=source.slice(source.indexOf('export async function uploadBackupToCloud'),source.indexOf('export async function uploadBackupFileToCloud'));
   vm.runInContext(fn.replace('export async function','async function'),context);
   await context.uploadBackupToCloud(db,'{}',new Date('2026-10-28T12:00:00Z'),'fixture');
   assert.equal(uploaded,true);assert.equal(confirmed,true);assert.deepEqual(removed,[]);

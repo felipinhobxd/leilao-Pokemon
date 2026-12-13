@@ -248,7 +248,7 @@ test('rejection audit must be acknowledged before a durable vote can be removed'
 
 test('dispatch opens the auction before publishing a votable WhatsApp poll', async t => {
   const start=source.indexOf('async function sendDispatchInternal(');
-  const end=source.indexOf('\\nasync function sendDispatch(',start);
+  const end=source.indexOf('\nasync function sendDispatch(',start);
   assert.ok(start>=0 && end>start,'sendDispatchInternal source is available');
   const code=source.slice(start,end);
 

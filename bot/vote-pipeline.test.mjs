@@ -323,3 +323,48 @@ test('vote diagnostics expose the original processing error without changing ret
   assert.ok(block.includes('falha no tratamento: ${describeError(error, 500)}'));
   assert.ok(block.includes("error?.deferred ? 'aguardando publicação'"));
 });
+
+test('vote diagnostic traces and identity details are disabled unless explicitly enabled', () => {
+  const traceStart = source.indexOf('const voteDebugEnabled =');
+  const traceEnd = source.indexOf('const voteInbox =', traceStart);
+  const traceBlock = source.slice(traceStart, traceEnd);
+  assert.ok(traceStart >= 0 && traceEnd > traceStart, 'vote diagnostic gate is available');
+
+  function runTrace(env) {
+    const logs = [];
+    const context = { process: { env }, console: { log: value => logs.push(value) } };
+    vm.createContext(context);
+    vm.runInContext(`${traceBlock}
+      traceTestVote({ key: { remoteJid: 'test@g.us' } }, 'stage');`, context);
+    return logs;
+  }
+
+  assert.deepEqual(runTrace({ BOT_VOTE_DEBUG_GROUP_JID: 'test@g.us' }), [],
+    'a group filter alone must not enable diagnostic spam');
+  assert.deepEqual(runTrace({ BOT_VOTE_DEBUG: '1', BOT_VOTE_DEBUG_GROUP_JID: 'test@g.us' }),
+    ['[diagnóstico de voto] stage'],
+    'diagnostics require explicit opt-in and the configured group');
+
+  const identityStart = source.indexOf('function logResolvedParticipant(');
+  const identityEnd = source.indexOf('async function handlePollVote(', identityStart);
+  const identityBlock = source.slice(identityStart, identityEnd);
+  function runIdentity(env) {
+    const logs = [];
+    const context = {
+      process: { env },
+      console: { log: value => logs.push(value) },
+      uniqueUserJids: values => values,
+      isLidJid: value => value.endsWith('@lid'),
+      isPhoneJid: value => value.endsWith('@s.whatsapp.net'),
+    };
+    vm.createContext(context);
+    vm.runInContext(`${identityBlock}
+      logResolvedParticipant({ display_name: 'Pessoa' }, {
+        aliases: ['123@lid', '5511999999999@s.whatsapp.net']
+      });`, context);
+    return logs;
+  }
+  assert.deepEqual(runIdentity({}), [], 'LID/phone details stay hidden in normal operation');
+  assert.equal(runIdentity({ BOT_VOTE_DEBUG: '1' }).length, 1,
+    'identity details remain available when debugging is explicitly enabled');
+});

@@ -4,7 +4,11 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { gunzipSync } from 'node:zlib';
 import { backupRetention } from './numeric-config.mjs';
+import { uploadBackupFileToCloud } from './backup.mjs';
 const source = readFileSync(new URL('./backup.mjs', import.meta.url), 'utf8');
 
 test('actual local backup preserves the new copy and all previous copies with invalid retention', async () => {
@@ -35,4 +39,49 @@ test('actual cloud backup confirms the upload but never prunes with invalid clou
   vm.runInContext(fn.replace('export async function','async function'),context);
   await context.uploadBackupToCloud(db,'{}',new Date('2026-10-28T12:00:00Z'),'fixture');
   assert.equal(uploaded,true);assert.equal(confirmed,true);assert.deepEqual(removed,[]);
+});
+
+
+test('streamed cloud backup uploads gzip bytes and confirms their exact size', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'leilao-cloud-backup-'));
+  const filePath = path.join(directory, 'backup.json');
+  const payload = JSON.stringify({ cards: [{ name: 'Pikachu 😊' }], version: 1 });
+  await writeFile(filePath, payload, 'utf8');
+  let uploaded = Buffer.alloc(0), confirmation = null;
+  const removed = [];
+  const bucket = {
+    async upload(_name, body, options) {
+      const chunks = [];
+      for await (const chunk of body) chunks.push(Buffer.from(chunk));
+      uploaded = Buffer.concat(chunks);
+      assert.equal(options.contentType, 'application/gzip');
+      return { error: null };
+    },
+    async list() { return { data: [{ name: 'backup-20261213-1200.json.gz' }] }; },
+    async remove(names) { removed.push(...names); return { error: null }; },
+  };
+  const db = {
+    storage: {
+      async listBuckets() { return { data: [{ name: 'business-backups' }] }; },
+      from(name) { assert.equal(name, 'business-backups'); return bucket; },
+    },
+    rpc(name, args) {
+      assert.equal(name, 'confirm_business_backup');
+      confirmation = args;
+      return { async abortSignal() { return { data: true, error: null }; } };
+    },
+  };
+  try {
+    const result = await uploadBackupFileToCloud(
+      db, filePath, new Date('2026-12-13T12:00:00Z'), 'export-1',
+      createHash('sha256').update(payload).digest('hex')
+    );
+    assert.equal(result, 'backups/backup-20261213-1200.json.gz');
+    assert.equal(gunzipSync(uploaded).toString('utf8'), payload);
+    assert.equal(confirmation.p_compressed_bytes, uploaded.length);
+    assert.equal(confirmation.p_export_id, 'export-1');
+    assert.equal(removed.length, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

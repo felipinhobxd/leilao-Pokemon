@@ -4,11 +4,10 @@ set local lock_timeout = '5s';
 do $migration$
 declare
   definition text := replace(pg_get_functiondef('public.cleanup_old_auctions(integer,integer)'::regprocedure), chr(13), '');
-  old_start text := $old$  if exists(with covered as materialized (
-    select key as tbl,jsonb_object_keys(value) as fingerprint from jsonb_each(receipt.coverage)
-  ) select 1 from ($old$;
-  old_end text := $old$  ) affected where not exists(select 1 from covered c where c.tbl=affected.tbl
-    and c.fingerprint=encode(sha256(convert_to(affected.row_data::text,'UTF8')),'hex'))) then$old$;
+  -- The hosted function and the migration have identical SQL tokens but
+  -- different whitespace at these two boundaries.
+  old_start text := $old$[[:blank:]]*if[[:space:]]+exists\([[:space:]]*with[[:space:]]+covered[[:space:]]+as[[:space:]]+materialized[[:space:]]*\([[:space:]]*select[[:space:]]+key[[:space:]]+as[[:space:]]+tbl,[[:space:]]*jsonb_object_keys\(value\)[[:space:]]+as[[:space:]]+fingerprint[[:space:]]+from[[:space:]]+jsonb_each\(receipt\.coverage\)[[:space:]]*\)[[:space:]]*select[[:space:]]+1[[:space:]]+from[[:space:]]+\($old$;
+  old_end text := $old$[[:blank:]]*\)[[:space:]]*affected[[:space:]]+where[[:space:]]+not[[:space:]]+exists\([[:space:]]*select[[:space:]]+1[[:space:]]+from[[:space:]]+covered[[:space:]]+c[[:space:]]+where[[:space:]]+c\.tbl[[:space:]]*=[[:space:]]*affected\.tbl[[:space:]]+and[[:space:]]+c\.fingerprint[[:space:]]*=[[:space:]]*encode\(sha256\(convert_to\(affected\.row_data::text,[[:space:]]*'UTF8'\)\),[[:space:]]*'hex'\)\)\)[[:space:]]+then$old$;
   new_start text := $new$  if exists(select 1 from (
     select affected.tbl, array_agg(encode(sha256(convert_to(affected.row_data::text,'UTF8')),'hex')) as fingerprints
     from ($new$;
@@ -36,8 +35,12 @@ declare
   old_commands_delete text := 'delete from public.processed_commands where created_at < audit_cutoff';
   marker text;
 begin
-  foreach marker in array array[old_start,old_end,old_declare,old_checkpoint,old_audit_check,
-                               old_commands_check,old_audit_delete,old_commands_delete] loop
+  if (select count(*) from regexp_matches(definition,old_start,'g'))<>1
+    or (select count(*) from regexp_matches(definition,old_end,'g'))<>1 then
+    raise exception 'cleanup_coverage_definition_changed';
+  end if;
+  foreach marker in array array[old_declare,old_checkpoint,old_audit_check,old_commands_check,
+                               old_audit_delete,old_commands_delete] loop
     if length(definition)-length(replace(definition,marker,''))<>length(marker) then
       raise exception 'cleanup_coverage_definition_changed';
     end if;
@@ -46,7 +49,7 @@ begin
   -- business rows, immutable snapshot, lock order and all-or-nothing checks.
   definition := replace(definition,old_declare,old_declare||E'\n  audit_prune_ids uuid[];\n  command_prune_ids text[];');
   definition := replace(definition,old_checkpoint,new_checkpoint);
-  definition := replace(replace(definition,old_start,new_start),old_end,new_end);
+  definition := regexp_replace(regexp_replace(definition,old_start,new_start),old_end,new_end);
   definition := replace(definition,old_audit_check,'or t.id=any(audit_prune_ids)');
   definition := replace(definition,old_commands_check,'from public.processed_commands t where t.external_event_id=any(command_prune_ids)');
   definition := replace(definition,old_audit_delete,'delete from public.auction_events e where e.id=any(audit_prune_ids)');

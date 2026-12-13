@@ -1,5 +1,7 @@
 import { logCurrentLeader as printCurrentLeader } from './leader-log.mjs';
 import { finiteNumber } from './numeric-config.mjs';
+import { resolveBotResourceProfile } from './resource-profile.mjs';
+import { setBoundedMapEntry } from './bounded-map.mjs';
 import { createStickerCapture } from './sticker-capture.mjs';
 import { assertDeliverySchema } from './delivery-schema.mjs';
 import "./session-guard.mjs";
@@ -131,6 +133,16 @@ const paymentReminderDrain = createPaymentReminderDrain({
 });
 const contactNames = new Map();
 const pollMessageCache = new Map();
+function trimPollMessageCache() {
+  while (pollMessageCache.size > POLL_MESSAGE_CACHE_CAP) {
+    let oldestReady;
+    for (const [id, entry] of pollMessageCache) {
+      if (entry?.ready) { oldestReady = id; break; }
+    }
+    if (oldestReady === undefined) break; // Never evict an in-flight publication.
+    pollMessageCache.delete(oldestReady);
+  }
+}
 const voteDebugGroup = process.env.BOT_VOTE_DEBUG_GROUP_JID?.trim();
 function traceTestVote(message, stage) {
   if (voteDebugGroup && message?.key?.remoteJid === voteDebugGroup) {
@@ -162,12 +174,15 @@ const dispatchInFlight = new Map();
 // process lifetime). contactNames: LRU by insertion order. groupMetadata: a
 // group's participant list is effectively immutable during an auction, but a
 // fresh fetch every 10 minutes keeps renames/leaves honest.
-const CONTACT_NAMES_CAP = 5000;
+const RESOURCE_PROFILE = resolveBotResourceProfile();
+const CONTACT_NAMES_CAP = RESOURCE_PROFILE.cacheLimits.contactNames;
+const GROUP_METADATA_CACHE_CAP = RESOURCE_PROFILE.cacheLimits.groupMetadata;
+const POLL_MESSAGE_CACHE_CAP = RESOURCE_PROFILE.cacheLimits.pollMessages;
+const ENRICHMENT_CACHE_CAP = RESOURCE_PROFILE.cacheLimits.enrichmentMemo;
 const GROUP_METADATA_TTL_MS = 10 * 60 * 1000;
 const groupMetadataCache = new Map();
-// Participant-enrichment memo: chatty auction groups used to fire a
-// groupMetadata wire call + a resolve_whatsapp_participant RPC for EVERY
-// message, forever. A participant resolved once stays resolved for 6h.
+// Participant-enrichment memo: resolved identities are reused for 6h. Its
+// size is bounded separately so a long-running process cannot grow forever.
 const ENRICHMENT_TTL_MS = 6 * 60 * 60 * 1000;
 const enrichmentMemo = new Map();
 
@@ -176,6 +191,13 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // WHATSAPP_POLL_DELAY_MS depois, para o grupo ver a carta antes das
 // opções de lance. Configurável (0 = comportamento antigo, tudo junto).
 const POLL_AFTER_PHOTO_MS = finiteNumber(process.env.WHATSAPP_POLL_DELAY_MS, 5000, 0, 2_147_483_647);
+const MEMORY_LOG_INTERVAL_MS = RESOURCE_PROFILE.memoryLogIntervalMs;
+const memoryStatsTimer = setInterval(() => {
+  const memory = process.memoryUsage();
+  const mib = bytes => (bytes / (1024 * 1024)).toFixed(1);
+  console.info(`[memória bot] perfil=${RESOURCE_PROFILE.profile}; RSS=${mib(memory.rss)} MiB; heap=${mib(memory.heapUsed)}/${mib(memory.heapTotal)} MiB; external=${mib(memory.external)} MiB; arrayBuffers=${mib(memory.arrayBuffers)} MiB.`);
+}, MEMORY_LOG_INTERVAL_MS);
+memoryStatsTimer.unref();
 const brl = value => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(value));
 
 function storageValue(value) {
@@ -235,23 +257,31 @@ function uniqueUserJids(values) {
   return [...new Set(values.map(normalizeUserJid).filter(jid => jid && !String(jid).endsWith("@g.us")))];
 }
 
+function rememberContactName(jid, name) {
+  if (!jid || !name) return;
+  setBoundedMapEntry(contactNames, jid, name, CONTACT_NAMES_CAP);
+}
+
 function rememberContact(contact) {
   const name = String(contact?.notify || contact?.name || contact?.verifiedName || contact?.pushName || contact?.username || "").trim();
   if (!name) return;
   for (const jid of uniqueUserJids([contact?.id, contact?.lid, contact?.phoneNumber])) {
-    contactNames.delete(jid);
-    contactNames.set(jid, name);
-  }
-  while (contactNames.size > CONTACT_NAMES_CAP) {
-    contactNames.delete(contactNames.keys().next().value);
+    rememberContactName(jid, name);
   }
 }
 
 async function cachedGroupMetadata(groupJid) {
   const cached = groupMetadataCache.get(groupJid);
-  if (cached && Date.now() - cached.at < GROUP_METADATA_TTL_MS) return cached.metadata;
+  if (cached && Date.now() - cached.at < GROUP_METADATA_TTL_MS) {
+    groupMetadataCache.delete(groupJid);
+    groupMetadataCache.set(groupJid, cached);
+    return cached.metadata;
+  }
+  if (cached) groupMetadataCache.delete(groupJid);
   const metadata = await sock?.groupMetadata?.(groupJid);
-  if (metadata) groupMetadataCache.set(groupJid, { metadata, at: Date.now() });
+  if (metadata) {
+    setBoundedMapEntry(groupMetadataCache, groupJid, { metadata, at: Date.now() }, GROUP_METADATA_CACHE_CAP);
+  }
   return metadata ?? null;
 }
 
@@ -260,7 +290,7 @@ function rememberMessageSender(message) {
   if (!name) return;
   const key = message?.key ?? {};
   for (const jid of uniqueUserJids([key.participantAlt, key.participant, key.remoteJidAlt, key.remoteJid])) {
-    contactNames.set(jid, name);
+    rememberContactName(jid, name);
   }
 }
 
@@ -607,11 +637,7 @@ async function sendDispatchInternal(claimedDispatch) {
     // Bounded poll cache: each entry holds the full dispatch row + the
     // serialized poll — unbounded growth over weeks of auctions. Evict the
     // oldest READY entries; not-ready entries (mid-send) are never evicted.
-    while (pollMessageCache.size > 200) {
-      const oldestReady = [...pollMessageCache.keys()].find(id => pollMessageCache.get(id)?.ready);
-      if (!oldestReady) break;
-      pollMessageCache.delete(oldestReady);
-    }
+    trimPollMessageCache();
     const { error } = await db.from("whatsapp_dispatches").update({
       poll_remote_message_id: realPollMessageId,
       poll_message_json: serializedPoll,
@@ -646,6 +672,7 @@ async function sendDispatchInternal(claimedDispatch) {
   const remotePollId = dispatch.poll_remote_message_id || dispatch.poll_message_id;
   const cached = pollMessageCache.get(remotePollId);
   if (cached) pollMessageCache.set(remotePollId, { ...cached, dispatch, ready: true });
+  trimPollMessageCache();
   auctionNoticeDrain.wake();
   console.log(`📤 Enquete enviada: ${card.name} → ${group.name}`);
   await drainPendingPollVotes(remotePollId);
@@ -894,7 +921,7 @@ async function loadDispatchForPoll(pollMessageId) {
   if(game.error)throw new Error(game.error.message);
   if(game.data){
     pollMessageCache.set(pollMessageId,{gamePoll:game.data,message:game.data.poll_message_json?reviveStoredMessage(game.data.poll_message_json):null,ready:true});
-    while(pollMessageCache.size>200)pollMessageCache.delete(pollMessageCache.keys().next().value);
+    trimPollMessageCache();
     return {gamePoll:game.data,cached:pollMessageCache.get(pollMessageId)};
   }
   return {dispatch:null,cached};
@@ -981,14 +1008,17 @@ async function enrichParticipantFromMessage(message) {
   const now = Date.now();
   if (senderJids.length && senderJids.every(jid => {
     const at = enrichmentMemo.get(jid);
-    return at != null && now - at < ENRICHMENT_TTL_MS;
+    if (at == null) return false;
+    if (now - at < ENRICHMENT_TTL_MS) return true;
+    enrichmentMemo.delete(jid);
+    return false;
   })) return; // resolved recently: no wire call, no RPC
   const identity = await resolveVoterIdentity({ pollUpdateMessageKey: message.key });
   if (!identity) return;
   if (message.pushName && fallbackIdentityName(identity.displayName)) identity.displayName = message.pushName;
   await ensureParticipant(identity);
   for (const jid of uniqueUserJids([identity.voterJid, identity.rawJid, ...(identity.aliases ?? [])])) {
-    enrichmentMemo.set(jid, now);
+    setBoundedMapEntry(enrichmentMemo, jid, now, ENRICHMENT_CACHE_CAP);
   }
 }
 
@@ -1151,7 +1181,7 @@ async function sendDueQuickPolls() {
         if(poll.game_kind!=='legacy'){
           const entry={gamePoll:{...poll,group:{group_jid:group.group_jid}},key:message.key,message:message.message,ready:false};
           pollMessageCache.set(stableId,entry);pollMessageCache.set(String(message.key.id),entry);
-          while(pollMessageCache.size>200){const oldest=[...pollMessageCache.keys()].find(id=>pollMessageCache.get(id)?.ready);if(!oldest)break;pollMessageCache.delete(oldest);}
+          trimPollMessageCache();
           voteQueue=voteQueue.catch(error=>reportServiceError('Quiz/brinde: fila de votos',error)).then(async()=>{
             entry.ready=true;
             await drainPendingPollVotes(stableId);
@@ -1218,7 +1248,7 @@ async function connect() {
   // reinícios; o processor espera a reconexão em vez de falhar.
   if (queueEnabled() && !dispatchQueue) {
     try {
-      dispatchQueue = startQueueWorker({
+      dispatchQueue = await startQueueWorker({
         fetchDispatch: fetchDispatchById,
         isSocketReady: () => socketReady,
         send: sendDispatch,

@@ -17,6 +17,7 @@ function fixture(overrides = {}) {
   const state = { pending: [poll], group: { data: { active: true, group_jid: 'fixture@g.us' } },
     writes: [], sends: [], errors: [], published: [], drains: [], selections: [], wakes: 0, ...overrides };
   const context = { socketReady: true, pollMessageCache: new Map(), voteQueue: Promise.resolve(),
+    trimPollMessageCache: () => {},
     dispatchMessageId, dispatchPollSecret, serializeMessage: JSON.stringify,
     drainPendingPollVotes: async id => state.drains.push(id),
     auctionNoticeDrain: { wake: () => state.wakes++ },

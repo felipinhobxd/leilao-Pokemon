@@ -143,9 +143,11 @@ function trimPollMessageCache() {
     pollMessageCache.delete(oldestReady);
   }
 }
+// Vote tracing is opt-in: setting only the group JID must never spam normal logs.
+const voteDebugEnabled = process.env.BOT_VOTE_DEBUG === "1";
 const voteDebugGroup = process.env.BOT_VOTE_DEBUG_GROUP_JID?.trim();
 function traceTestVote(message, stage) {
-  if (voteDebugGroup && message?.key?.remoteJid === voteDebugGroup) {
+  if (voteDebugEnabled && voteDebugGroup && message?.key?.remoteJid === voteDebugGroup) {
     console.log(`[diagnóstico de voto] ${stage}`);
   }
 }
@@ -783,6 +785,7 @@ async function logCurrentLeader(auctionId) {
 }
 
 function logResolvedParticipant(participant, identity) {
+  if (!voteDebugEnabled) return;
   const aliases = uniqueUserJids(identity.aliases ?? []);
   const lid = aliases.find(isLidJid) || "—";
   const pn = aliases.find(isPhoneJid) || "—";

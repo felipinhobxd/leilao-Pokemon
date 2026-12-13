@@ -358,7 +358,9 @@ test('vote diagnostic traces and identity details are disabled unless explicitly
       isPhoneJid: value => value.endsWith('@s.whatsapp.net'),
     };
     vm.createContext(context);
-    vm.runInContext(`${identityBlock}
+    vm.runInContext(`const voteDebugEnabled = process.env.BOT_VOTE_DEBUG === '1';
+      const voteDebugGroup = process.env.BOT_VOTE_DEBUG_GROUP_JID?.trim();
+      ${identityBlock}
       logResolvedParticipant({ key: { remoteJid: 'test@g.us' } }, { display_name: 'Pessoa' }, {
         aliases: ['123@lid', '5511999999999@s.whatsapp.net']
       });`, context);

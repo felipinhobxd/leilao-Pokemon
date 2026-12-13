@@ -2,7 +2,7 @@ import "./file-logger.mjs";
 import { setLocalStatusReader } from "./session-guard.mjs";
 import { finiteNumber } from './numeric-config.mjs';
 import { spawn } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, statfs } from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -42,6 +42,23 @@ const AUTO_GROUP_SYNC_MAX_AGE_MS = 6 * 60 * 60_000;
 const packageJson = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
 const BOT_VERSION = String(packageJson.version || "0.0.0");
 const RESOURCE_PROFILE = resolveBotResourceProfile();
+
+async function logSupervisorResources() {
+  const memory = process.memoryUsage();
+  const mib = bytes => (bytes / (1024 * 1024)).toFixed(1);
+  console.info(`[memória supervisor] RSS=${mib(memory.rss)} MiB; heap=${mib(memory.heapUsed)}/${mib(memory.heapTotal)} MiB; external=${mib(memory.external)} MiB; arrayBuffers=${mib(memory.arrayBuffers)} MiB.`);
+  try {
+    const disk = await statfs(here);
+    const totalBytes = disk.blocks * disk.bsize;
+    const freeBytes = disk.bavail * disk.bsize;
+    console.info(`[disco] livre=${mib(freeBytes)} MiB; total=${mib(totalBytes)} MiB. A quota exibida pelo provedor é a referência final.`);
+  } catch (error) {
+    console.warn(`[disco] não foi possível consultar statfs: ${error?.message || error}`);
+  }
+}
+
+const resourceMonitorTimer = setInterval(() => void logSupervisorResources(), RESOURCE_PROFILE.memoryLogIntervalMs);
+resourceMonitorTimer.unref?.();
 
 if (!globalThis.WebSocket) globalThis.WebSocket = WebSocket;
 
@@ -688,6 +705,7 @@ async function shutdown(signal) {
   clearInterval(commandTimer);
   clearInterval(cleanupTimer);
   clearInterval(backupTimer);
+  clearInterval(resourceMonitorTimer);
   console.log(`Encerrando supervisor (${signal})...`);
   await stopChild();
   runtime.qrPayload = null;
@@ -759,6 +777,7 @@ cleanupTimer.unref?.();
 backupTimer = setInterval(() => void dailyBackup(), 10 * 60_000);
 backupTimer.unref?.();
 console.log(`Supervisor iniciado. Worker: ${WORKER_ID} — versao ${BOT_VERSION}`);
+void logSupervisorResources();
 // BOOT SYNC (2026-09-30): grupos desatualizados são sincronizados ANTES da
 // primeira conexão. Antes o fluxo era: conectar → matar 750ms depois →
 // sync ~90s → reconectar ~60s (o "✅ conectado" falso + espera de minutos

@@ -1248,7 +1248,7 @@ async function connect() {
   // reinícios; o processor espera a reconexão em vez de falhar.
   if (queueEnabled() && !dispatchQueue) {
     try {
-      dispatchQueue = startQueueWorker({
+      dispatchQueue = await startQueueWorker({
         fetchDispatch: fetchDispatchById,
         isSocketReady: () => socketReady,
         send: sendDispatch,

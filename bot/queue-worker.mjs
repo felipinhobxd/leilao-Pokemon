@@ -20,8 +20,6 @@
 // - erros de dados (grupo indisponível, leilão não publicável, opções
 //   inválidas, carta sumiu) -> IRRECUPERÁVEIS: marcado failed no Supabase
 //   na hora, sem queimar retries.
-import { Queue, Worker } from "bullmq";
-
 export const DISPATCH_QUEUE_NAME = "whatsapp-dispatch";
 // 25 tentativas com backoff 5s..60s ≈ 23 min de paciência total — mais que
 // o suficiente para atravessar qualquer reconexão do Baileys sem deixar o
@@ -139,9 +137,12 @@ export async function processDispatchJob(job, deps) {
  * null (o caller usa o caminho direto). O worker roda NO PROCESSO DO BOT:
  * só ele tem o socket Baileys. Concurrency 1 preserva a ordem dos lotes.
  */
-export function startQueueWorker(deps) {
+export async function startQueueWorker(deps) {
   const { log = () => {} } = deps;
   if (!queueEnabled()) return null;
+  // BullMQ/ioredis are optional infrastructure. Do not load their runtime
+  // graph at all on the default direct-Supabase path.
+  const { Queue, Worker } = await import("bullmq");
   const connection = redisOptions();
   // Estratégia custom registrada no Queue/Worker (exigência do BullMQ 6:
   // o job referencia por `type` — função direta no job NÃO é chamada) com

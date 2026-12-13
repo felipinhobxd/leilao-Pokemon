@@ -1,4 +1,19 @@
+> Publicação autorizada e integração sobre main atual: [documento 47](47_GITHUB_RELEASE_AND_DATABASE_ALIGNMENT.md). 435 testes locais, dez suítes SQL e build aprovados. Auditoria de presença e retenção após encerramento alinhadas no banco; backup reconhecido pelo supervisor. Conferir CI/deploy no commit publicado. Entradas anteriores são histórico.
+
+> 12/12/2026, reparo ativo e backup confirmado: [46_BOUNDED_BACKUP_LIVE_REPAIR.md](46_BOUNDED_BACKUP_LIVE_REPAIR.md). Bot 0.2.27 conectado, votos reais processados e fila sem pendências; snapshot atômico de 131,8 MB enviado, confirmado e baixado para conferir integridade. Duas migrations específicas instaladas; 369 testes + nove suítes SQL e build aprovados. Site sem deploy nesta investigação. Entradas anteriores são histórico.
+
+> 12/12/2026, reparos adicionais: [45_BACKUP_AND_REPAIR_FOLLOWUP.md](45_BACKUP_AND_REPAIR_FOLLOWUP.md). Backup emergencial privado criado (22 tabelas/109.458 registros), limite/memória corrigidos, dependências sem alertas, build e 367 testes aprovados. Servidor Supabase ainda intermitente e SQL do plugin negado; limpeza continua protegida. Sem deploy do site.
+
+> 12/12/2026: investigação atual em [44_VOTE_RECEIVE_AND_SUPABASE_INVESTIGATION.md](44_VOTE_RECEIVE_AND_SUPABASE_INVESTIGATION.md). Backport de recepção de status do WhatsApp ativado; carga de sync reduzida e retries implícitos desativados. Supabase intermitente e backup sem confirmação; votos e arremate reais confirmados. Não reaplicar histórico nem repetir votos antigos automaticamente.
+
 # 00_INDEX — Memória persistente do projeto
+
+> 25/11/2026: [43_WINDOWS_BOT_LAUNCHER.md](43_WINDOWS_BOT_LAUNCHER.md).
+> Novo `Iniciar Leilao Pokemon.bat` inicia só o bot e abre a Vercel após confirmar
+> conexão local. **0.2.25 em disco; instância antiga preservada**, sem reinício real,
+> migration ou consulta ao Supabase. Encerrar o bot antigo uma vez para carregar
+> o supervisor novo. Ver validação e limites no documento 43; entradas anteriores
+> são histórico, não instruções para reaplicar mudanças.
 
 > Revisão completa, fase 3 — 28/10/2026: [42_FULL_REVIEW_PHASE3_ACTIVATION.md](42_FULL_REVIEW_PHASE3_ACTIVATION.md). **0.2.24 ativado/conectado**, revisão de banco 2; migrations remotas `20261028195502`/`20261028195514` correspondem às duas locais pendentes. 29 avisos antigos descartados por orientação final do operador, sem envio; testes reais só em “teste leilão”, aprovados e removidos. Backup diário confirmado antes da limpeza automática de 52 leilões antigos. Consulta agregada habilitada, uma chamada real validada; sessão ativa corrigida. CI `40760988035` e deploy do código `7780ea08` aprovados: 176 raiz/168 bot/66 navegador, PostgreSQL, restauração, concorrência e build. Às 17h15, conectado e sem pendências; nenhuma desconexão nova na janela observada. **Três fases executadas; não reaplicar migrations ou iniciar outra fase automaticamente.** Entradas abaixo são histórico.
 

@@ -33,3 +33,9 @@ test('failed confirmation does not report cloud success or prune older backups',
  assert.equal(fixture.calls.some(call=>call==='retention'),false);
  await assert.rejects(uploadBackupToCloud(fixture.db,'{}'),/backup_export_id_missing/);
 });
+
+test('bounded snapshots confirm their verified ordered chunk manifest',async()=>{
+ const fixture=mock(),digest='a'.repeat(64);
+ await uploadBackupToCloud(fixture.db,'{}',new Date(),'snapshot',digest);
+ assert.equal(fixture.calls.find(call=>call.name==='confirm_business_backup').args.p_payload_sha256,digest);
+});

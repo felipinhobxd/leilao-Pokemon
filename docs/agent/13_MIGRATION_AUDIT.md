@@ -1,3 +1,5 @@
+> Publicação autorizada e integração sobre main atual: [documento 47](47_GITHUB_RELEASE_AND_DATABASE_ALIGNMENT.md). 435 testes locais, dez suítes SQL e build aprovados. Auditoria de presença e retenção após encerramento alinhadas no banco; backup reconhecido pelo supervisor. Conferir CI/deploy no commit publicado. Entradas anteriores são histórico.
+
 # 13_MIGRATION_AUDIT — Conferência de produção
 
 > 27/10, auditoria GLM fase 3: `20261027163530_auction_withdrawal_minute_and_partial_queue_notice.sql` criada pela CLI e renomeada para a versão registrada pelo conector. **76 arquivos locais / 84 registros remotos**. Regras de retirada de 60s e resumo parcial instaladas; funções continuam SECURITY INVOKER, search_path vazio e EXECUTE só service_role, verificados por catálogo. Sem replay de filas antigas ou comandos reais de leilão. [Detalhes](35_GLM_AUDIT_PHASE3_RULES.md). Não executar `db push`/`repair` geral.

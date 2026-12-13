@@ -60,6 +60,20 @@ test('production idle cycle skips four database workers but drains votes and not
   }
 });
 
+test('production cycle retries saved votes before an opening failure can end the cycle', async () => {
+  const events = [];
+  const failure = new Error('timeout during opening');
+  const context = vm.createContext({
+    createSerialCycle: fn => fn,
+    voteQueue: Promise.resolve(),
+    voteInbox: { async drain() { events.push('votes'); } },
+    hasPendingWork: async () => true,
+    sendOpeningSequence: async () => { events.push('opening'); throw failure; },
+  });
+  await assert.rejects(vm.runInContext(source.slice(start, end) + '\nschedulerCycle();', context), failure);
+  assert.deepEqual(events, ['votes', 'opening']);
+});
+
 
 test('discovery passes the exact configured opening windows without caching idle results', async()=>{
  let calls=0;

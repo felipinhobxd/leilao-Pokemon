@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { patchStatusAck } from './status-ack-patch.mjs';
 
 const require = createRequire(import.meta.url);
 const baileysEntry = require.resolve("@whiskeysockets/baileys");
@@ -210,6 +211,12 @@ async function patchLibsignalSessionSpam() {
   return applied === 0 ? "already" : `applied (${applied} sites)`;
 }
 
+const statusSource = await readFile(recvTarget, 'utf8');
+const statusPatched = patchStatusAck(statusSource);
+if (statusPatched !== statusSource) {
+  if (checkOnly) throw Error('Baileys status ACK patch is missing; inbound messages can stall.');
+  await writeFile(recvTarget, statusPatched, 'utf8');
+}
 const ackResult = await patchPreLoginAck();
 const refreshResult = await patchCompanionRegistrationRefresh();
 const spamResult = await patchLibsignalSessionSpam();

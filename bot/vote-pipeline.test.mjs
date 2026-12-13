@@ -18,7 +18,7 @@ function fixture(t, overrides = {}) {
   let clock = Date.parse('2026-10-26T04:00:00Z');
   const poll = { id: 'game', game_kind: 'quiz', options: ['A', 'B'], correct_index: 0, group: { group_jid: 'test@g.us' } };
   const context = { VoteNotReadyError, VoteReviewError, pollMessageCache: new Map(), unknownPollWarned: new Set(),
-    unwrapMessageContent: message => message, sock: {}, handleGameVote,
+    unwrapMessageContent: message => message, sock: {}, handleGameVote, traceTestVote() {},
     resolveVoterIdentity: async update => ({ id: update.pollUpdateMessageKey.id }), ensureParticipant: async identity => identity,
     eventTime: value => new Date(value).toISOString(), auctionNoticeDrain: { wake() {} }, console: { warn() {} },
     loadDispatchForPoll: async () => ({ gamePoll: poll, cached: { message: {} } }),

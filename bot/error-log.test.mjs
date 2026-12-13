@@ -20,6 +20,12 @@ test("describeError: Error comum mantém classe e mensagem", () => {
   assert.equal(describeError(new Error("boom")), "Error: boom");
 });
 
+test('backup errors expose their database cause rather than hiding it', () => {
+  assert.match(describeError(new Error('backup_export_unavailable', {
+    cause: { code: '57014', message: 'canceling statement due to statement timeout' },
+  })), /backup_export_unavailable.*57014.*statement timeout/);
+});
+
 test("describeError: objeto cru com message (throw do supabase-js)", () => {
   assert.equal(describeError({ message: "Gateway Timeout", code: "522" }), "Gateway Timeout");
 });

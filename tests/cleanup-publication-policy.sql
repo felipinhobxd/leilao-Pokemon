@@ -1,4 +1,4 @@
--- Explicit operator policy: all completed outcomes after 12h from publication.
+-- Completed outcomes age from closure, with independent backup protection.
 begin;
 insert into public.participants(id,display_name,whatsapp_id) values('10000000-0000-0000-0000-000000000095','Retention buyer','retention-buyer');
 insert into public.whatsapp_groups(id,name,group_jid) values('50000000-0000-0000-0000-000000000095','Retention group','retention@g.us');
@@ -9,7 +9,9 @@ insert into public.auctions(id,card_id,status,starting_price,started_at,ended_at
  ('20000000-0000-0000-0000-'||lpad((950+i)::text,12,'0'))::uuid,
  (case i when 1 then 'open' when 2 then 'closed' when 3 then 'open' when 4 then 'review_required' when 5 then 'draft' when 6 then 'draft' else 'sold' end)::public.auction_status,
  5,case when i in (5,6) then null else now()-make_interval(hours=>case when i=2 then 11 else 14 end) end,
- case when i in (1,2,7) then now()-interval '30 minutes' else null end,now()-interval '15 hours'
+ case when i=1 then now()-interval '12 hours 1 minute'
+      when i=2 then now()-interval '30 minutes'
+      when i=7 then now()-interval '11 hours 59 minutes' else null end,now()-interval '15 hours'
  from generate_series(1,7)i;
 insert into public.bids(auction_id,participant_id,amount)
  values('30000000-0000-0000-0000-000000000951','10000000-0000-0000-0000-000000000095',50);
@@ -19,7 +21,7 @@ insert into public.whatsapp_dispatches(auction_id,group_id,scheduled_at,poll_opt
  select ('30000000-0000-0000-0000-'||lpad((950+i)::text,12,'0'))::uuid,'50000000-0000-0000-0000-000000000095',now()-interval '14 hours','["5","10"]'::jsonb,
  case when i=5 then 'failed' when i=6 then 'scheduled' else 'sent' end,
  case when i=6 then null else now()-interval '13 hours' end,
- case when i in (5,6) then null when i=7 then now()-interval '2 hours' else now()-interval '13 hours' end
+ case when i in (5,6) then null else now()-interval '13 hours' end
  from unnest(array[1,5,6,7]) i;
 insert into public.purchases(id,auction_id,participant_id,card_id,amount)
  values('40000000-0000-0000-0000-000000000095','30000000-0000-0000-0000-000000000951','10000000-0000-0000-0000-000000000095','20000000-0000-0000-0000-000000000951',50);

@@ -1,4 +1,16 @@
+> Publicação autorizada e integração sobre main atual: [documento 47](47_GITHUB_RELEASE_AND_DATABASE_ALIGNMENT.md). 435 testes locais, dez suítes SQL e build aprovados. Auditoria de presença e retenção após encerramento alinhadas no banco; backup reconhecido pelo supervisor. Conferir CI/deploy no commit publicado. Entradas anteriores são histórico.
+
+> 12/12/2026, reparo ativo e backup confirmado: [46_BOUNDED_BACKUP_LIVE_REPAIR.md](46_BOUNDED_BACKUP_LIVE_REPAIR.md). Bot 0.2.27 conectado, votos reais processados e fila sem pendências; snapshot atômico de 131,8 MB enviado, confirmado e baixado para conferir integridade. Duas migrations específicas instaladas; 369 testes + nove suítes SQL e build aprovados. Site sem deploy nesta investigação. Entradas anteriores são histórico.
+
+> 12/12/2026, reparos adicionais: [45_BACKUP_AND_REPAIR_FOLLOWUP.md](45_BACKUP_AND_REPAIR_FOLLOWUP.md). Backup emergencial privado criado (22 tabelas/109.458 registros), limite/memória corrigidos, dependências sem alertas, build e 367 testes aprovados. Servidor Supabase ainda intermitente e SQL do plugin negado; limpeza continua protegida. Sem deploy do site.
+
+> 12/12/2026: pendências atuais de votos/backup/Supabase em [44_VOTE_RECEIVE_AND_SUPABASE_INVESTIGATION.md](44_VOTE_RECEIVE_AND_SUPABASE_INVESTIGATION.md). Correções locais ativadas, votos e arremate reais confirmados; diagnóstico interno do banco e backup ainda pendentes.
+
 # 11_PENDING_WORK — Trabalho pendente
+
+> 25/11/2026: iniciador Windows implementado e validado localmente;
+> [documento 43](43_WINDOWS_BOT_LAUNCHER.md). Bot 0.2.25 em disco, sem reinício da
+> instância antiga. Não reaplicar pendências históricas abaixo por iniciativa própria.
 
 > Revisão de 26/10 em quatro fases: [27_PHASED_REVIEW_FIXES.md](27_PHASED_REVIEW_FIXES.md). Fase 1 implementada no código + RPC; processos reais preservados. Fases 2 (consulta de grupo → falso envio), 3 (brindes pausados bloqueiam seguintes) e 4 (confirmação pendente prende cadastro) aguardam autorização individual. Não executar os três itens em lote.
 

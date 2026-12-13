@@ -11,6 +11,10 @@ export function describeError(error, limit = 300) {
     // inteira; o colapso de espaços abaixo cuida disso). O stack NÃO entra:
     // a primeira linha dele corta na quebra de linha da própria mensagem.
     text = `${error.constructor?.name ?? "Error"}: ${error.message ?? ""}`.trim();
+    if (error.cause && error.cause !== error) {
+      const cause = error.cause;
+      text += ` (causa: ${cause.code ? `${cause.code}: ` : ''}${cause.message ?? String(cause)})`;
+    }
     if (!text) text = error.stack?.split("\n")[0] ?? "Error";
   } else {
     text = error?.message ?? error?.error?.message ?? error?.msg ?? error;

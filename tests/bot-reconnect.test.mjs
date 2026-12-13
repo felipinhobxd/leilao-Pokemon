@@ -11,14 +11,15 @@ test('replacement sockets retry after consecutive failures and ignore old close 
     SESSION_DIR: 'unused', logger: {}, sock: null, schedulerTimer: null,
     dispatchQueue: null, socketReady: false, queueEnabled: () => false,
     useMultiFileAuthState: async () => ({ state: {}, saveCreds() {} }),
+    Browsers: { ubuntu: name => ['Ubuntu', name, 'test'] },
     makeWASocket: config => {
       const handlers = {};
-      const socket = { config, handlers, ev: { on(event, fn) { handlers[event] = fn; } } };
+      const socket = { config, handlers, ws: { on() {} }, ev: { on(event, fn) { handlers[event] = fn; } } };
       sockets.push(socket); return socket;
     },
     getStoredPollMessage() {}, rememberContact() {},
     DisconnectReason: { loggedOut: 401, connectionReplaced: 440 },
-    clearInterval() {}, setTimeout(fn) { retries.push(fn); },
+    clearInterval() {}, setInterval() { return { unref() {} }; }, setTimeout(fn) { retries.push(fn); },
     console: { log() {}, error() {} },
     process: { exit() { throw new Error('unexpected exit'); } },
   });

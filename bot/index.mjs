@@ -4,11 +4,13 @@ import { createStickerCapture } from './sticker-capture.mjs';
 import { assertDeliverySchema } from './delivery-schema.mjs';
 import "./session-guard.mjs";
 import { createSerialCycle } from "./serial-cycle.mjs";
+import { createGroupSync } from "./group-sync.mjs";
 import { createWorkDiscovery } from "./work-discovery.mjs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createVoteInbox, VoteNotReadyError, VoteReviewError } from "./vote-inbox.mjs";
 import makeWASocket, {
+  Browsers,
   BufferJSON,
   DisconnectReason,
   getAggregateVotesInPollMessage,
@@ -23,7 +25,7 @@ import { buildAuctionCaption } from "./format.mjs";
 import { phoneFromWhatsAppJid, syncGroupParticipants } from "./group-participants.mjs";
 import { describeVoteReceived } from "./vote-log.mjs";
 import { describeError } from "./error-log.mjs";
-import { createSupabaseFetch, createErrorReporter } from "./supabase-resilience.mjs";
+import { createSupabaseFetch, createErrorReporter, withVoteDatabasePriority } from "./supabase-resilience.mjs";
 import { createAuctionNoticeDrain } from "./auction-notices.mjs";
 import { handleGameVote } from './poll-game.mjs';
 const reportServiceError = createErrorReporter();
@@ -52,6 +54,7 @@ const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || "./sessao";
 if (!globalThis.WebSocket) globalThis.WebSocket = WebSocket;
 
 const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+  db: { retry: false },
   auth: { persistSession: false, autoRefreshToken: false },
   global: {fetch:createSupabaseFetch()},
 });
@@ -128,9 +131,25 @@ const paymentReminderDrain = createPaymentReminderDrain({
 });
 const contactNames = new Map();
 const pollMessageCache = new Map();
+const voteDebugGroup = process.env.BOT_VOTE_DEBUG_GROUP_JID?.trim();
+function traceTestVote(message, stage) {
+  if (voteDebugGroup && message?.key?.remoteJid === voteDebugGroup) {
+    console.log(`[diagnóstico de voto] ${stage}`);
+  }
+}
 const voteInbox = createVoteInbox({
   directory: join(process.env.BOT_DATA_DIR || fileURLToPath(new URL('./data/', import.meta.url)), 'vote-inbox'),
-  processVote: (message, delivery) => applyIncomingPollMessage(message, delivery),
+  processVote: (message, delivery) => withVoteDatabasePriority(async () => {
+    traceTestVote(message, 'processando da fila');
+    try {
+      const result = await applyIncomingPollMessage(message, delivery);
+      traceTestVote(message, result?.review ? 'encaminhado para revisão' : 'tratamento concluído');
+      return result;
+    } catch (error) {
+      traceTestVote(message, error?.deferred ? 'aguardando publicação' : 'falha no tratamento');
+      throw error;
+    }
+  }),
   onStatus: status => console.log('__LEILAO_VOTES__' + JSON.stringify(status)),
 });
 const trackedGroupJids = new Set();
@@ -348,7 +367,7 @@ async function ensureParticipant(identity) {
   return data;
 }
 
-async function syncAuctionGroup(groupJid) {
+const syncAuctionGroup = createGroupSync({ sync: async groupJid => {
   trackedGroupJids.add(groupJid);
   try {
     const result = await syncGroupParticipants({ sock, groupJid, contactNames, ensureParticipant });
@@ -358,7 +377,7 @@ async function syncAuctionGroup(groupJid) {
     console.warn("Não foi possível sincronizar participantes do grupo:", error?.message || error);
     return null;
   }
-}
+} });
 
 async function syncOpenAuctionGroups() {
   const { data, error } = await db.from("auctions")
@@ -454,15 +473,18 @@ async function deliverDispatch(dispatch) {
 }
 
 async function markDispatchRetry(dispatch, error) {
-  const failed = Number(dispatch.attempts) >= 5;
-  await db.from("whatsapp_dispatches").update({
+  const temporary = /timeout|fetch failed|temporariamente indisponível|connection|socket|database.*unavailable|52[0-6]|50[234]/i.test(String(error?.message ?? error)) || /^(08|53|57|PGRST00)/.test(error?.code ?? '');
+  const failed = !temporary && Number(dispatch.attempts) >= 5;
+  const { error: saveError } = await db.from("whatsapp_dispatches").update({
     status: failed ? "failed" : "scheduled",
     scheduled_at: failed ? dispatch.scheduled_at : new Date(Date.now() + 10_000).toISOString(),
     locked_at: null,
     locked_by: null,
     last_error: String(error?.message || error).slice(0, 1000),
+    ...(temporary ? { attempts: Math.max(0, Number(dispatch.attempts) - 1) } : {}),
     updated_at: new Date().toISOString(),
   }).eq("id", dispatch.id);
+  if (saveError) throw saveError;
   // Tentativas esgotadas = falha terminal: avisa os admins (mesma DM da
   // falha irrecuperável — idempotente por dispatch).
   if (failed) await notifyAdminsDispatchFailed(dispatch, error);
@@ -473,10 +495,13 @@ async function fetchAuctionContext(dispatch) {
     db.from("whatsapp_groups").select("id,group_jid,name,active").eq("id", dispatch.group_id).single(),
     db.from("auctions").select("*,dispatches:whatsapp_dispatches(queue:auction_publish_queues(ends_at))").eq("id", dispatch.auction_id).single(),
   ]);
-  if (groupError || !group?.active) throw new Error("whatsapp_group_unavailable");
-  if (auctionError || !auction) throw new Error("auction_not_found");
+  if (groupError && groupError.code !== 'PGRST116') throw groupError;
+  if (!group?.active) throw new Error("whatsapp_group_unavailable");
+  if (auctionError && auctionError.code !== 'PGRST116') throw auctionError;
+  if (!auction) throw new Error("auction_not_found");
   const { data: card, error: cardError } = await db.from("cards").select("*").eq("id", auction.card_id).single();
-  if (cardError || !card) throw new Error("card_not_found");
+  if (cardError && cardError.code !== 'PGRST116') throw cardError;
+  if (!card) throw new Error("card_not_found");
   return { group, auction, card };
 }
 
@@ -894,23 +919,32 @@ async function applyIncomingPollMessage(message, delivery = {}) {
     throw new VoteNotReadyError();
   }
 
-  if(!cached && unknownPollWarned.has(pollMessageId))return;
+  if(!cached && unknownPollWarned.has(pollMessageId)){
+    traceTestVote(message, 'enquete desconhecida em cache');
+    return;
+  }
 
   const loaded = await loadDispatchForPoll(pollMessageId);
   if(loaded.gamePoll){
+    traceTestVote(message, 'enquete de brinde ou quiz localizada');
     const poll=loaded.gamePoll;
     if(poll.game_kind==='legacy'||poll.winner_event_id)return;
     const group=Array.isArray(poll.group)?poll.group[0]:poll.group;
-    if(String(message?.key?.remoteJid)!==group?.group_jid)return;
+    if(String(message?.key?.remoteJid)!==group?.group_jid){
+      traceTestVote(message, 'grupo do voto não corresponde à enquete');
+      return;
+    }
     const original=loaded.cached?.message || (poll.poll_message_json?reviveStoredMessage(poll.poll_message_json):null);
     if(!original)throw new VoteNotReadyError();
     const decrypted=await decryptIncomingPollVote({sock,message,content,pollMessage:original,pollKey:loaded.cached?.key??creationKey});
+    traceTestVote(message, decrypted ? 'voto do brinde decifrado' : 'envelope sem voto decifrável');
     if(decrypted && await handleGameVote({db,poll,pollUpdate:decrypted.pollUpdate,resolveIdentity:resolveVoterIdentity,ensureParticipant,eventTime}))auctionNoticeDrain.wake();
     return;
   }
   const dispatch = loaded.dispatch;
   if (!dispatch?.poll_message_json && !loaded.cached?.message) {
     if (dispatch) throw new VoteNotReadyError();
+    traceTestVote(message, 'enquete não localizada');
     // Loga UMA vez por enquete por sessão (Set limitado): cada voto de cada
     // participante disparava o warn de novo — dezenas de linhas idênticas.
     if (!unknownPollWarned.has(pollMessageId)) {
@@ -936,6 +970,7 @@ async function applyIncomingPollMessage(message, delivery = {}) {
     console.warn(`Atualização de enquete sem payload de voto: ${pollMessageId} — ignorada.`);
     return;
   }
+  traceTestVote(message, 'voto do leilão decifrado');
   return await handlePollVote(dispatch, decrypted.pollUpdate, pollMessage, delivery);
 }
 
@@ -1163,8 +1198,20 @@ async function connect() {
   // Each socket gets its own retry guard; a failed replacement must retry too.
   let reconnecting = false;
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-  sock = makeWASocket({ auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false, emitOwnEvents: true, getMessage: getStoredPollMessage });
+  sock = makeWASocket({ auth: state, browser: Browsers.ubuntu("Chrome"), logger, markOnlineOnConnect: false, syncFullHistory: false, emitOwnEvents: true, getMessage: getStoredPollMessage });
   const activeSocket = sock;
+  // Counts only: distinguish no inbound transport from undecryptable messages
+  // and database processing, without logging contacts or message bodies.
+  const ingress = { transport: 0, messages: 0, votes: 0, ciphertext: 0 };
+  let ingressLastLog = 0;
+  sock.ws.on('CB:message', () => { ingress.transport++; });
+  const ingressTimer = setInterval(() => {
+    const now = Date.now();
+    if (now - ingressLastLog < 60_000) return;
+    ingressLastLog = now;
+    console.log(`[recepção WhatsApp] ${JSON.stringify(ingress)}`);
+  }, 60_000);
+  ingressTimer.unref();
 
   // Fila persistente de disparos (Fase 3): sobe uma vez por processo, no
   // MESMO processo que é dono do socket. O Redis guarda os jobs entre
@@ -1192,7 +1239,14 @@ async function connect() {
     // Persist ALL poll events synchronously before any enrichment/database
     // await. A failure for one message must not discard the rest of a batch.
     for (const message of messages ?? []) {
-      try { voteInbox.enqueue(message, unwrapMessageContent(message?.message)); }
+      ingress.messages++;
+      if (message.messageStubType === 2) ingress.ciphertext++;
+      const content = unwrapMessageContent(message?.message);
+      if (content?.pollUpdateMessage) ingress.votes++;
+      if (content?.pollUpdateMessage) traceTestVote(message, 'evento recebido do WhatsApp');
+      try {
+        if (voteInbox.enqueue(message, content)) traceTestVote(message, 'voto gravado na fila');
+      }
       catch (error) { reportServiceError('Falha ao guardar voto recebido; confira a fila local', error); }
     }
     voteQueue = voteQueue.then(() => handleIncomingMessages(messages)).catch(error => console.error("Falha na fila de mensagens/votos:", describeError(error)));
@@ -1214,10 +1268,11 @@ async function connect() {
 // paralelo nao garante a ordem no grupo — o encadeamento espera as regras
 // chegarem antes de soltar a figurinha + @all.
 const schedulerCycle = createSerialCycle(async () => {
-        const active = await hasPendingWork();
-        if (active) await sendOpeningSequence();
+        // Retry saved votes even when discovery or opening announcements fail.
         voteQueue = voteQueue.catch(error => reportServiceError('Fila de votos', error)).then(() => voteInbox.drain());
         await voteQueue;
+        const active = await hasPendingWork();
+        if (active) await sendOpeningSequence();
         await Promise.all([
           active ? runScheduler() : Promise.resolve(),
           (async () => {
@@ -1244,6 +1299,7 @@ schedulerTimer = setInterval(() => {
       // cobre a recuperação de reconexão com a ordem garantida.
     }
     if (connection === "close") {
+      clearInterval(ingressTimer);
       socketReady = false;
       clearInterval(schedulerTimer);
       const code = lastDisconnect?.error?.output?.statusCode ?? lastDisconnect?.error?.data?.reason;

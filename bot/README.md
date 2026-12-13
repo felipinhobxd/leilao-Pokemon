@@ -1,5 +1,17 @@
 # Bot WhatsApp — Leilão Pokémon
 
+## Iniciar pelo atalho Windows (0.2.27)
+
+Na raiz do projeto, abra `Iniciar Leilao Pokemon.bat` ou execute
+`npm run start:bot`. Inicia só o bot local e abre
+https://leilaopokemon.vercel.app após confirmar a conexão do WhatsApp.
+Mantenha a janela aberta; Ctrl+C encerra o bot que ela iniciou.
+Se o supervisor novo já estiver aberto, o atalho apenas acompanha e abre o site.
+Encerre o bot antigo uma vez antes do primeiro uso; não há encerramento forçado
+de processos anteriores. A confirmação é local, na porta de proteção existente,
+sem consultas adicionais ao Supabase ou exposição de QR/credenciais.
+Detalhes, testes e limitações em [documento 43](../docs/agent/43_WINDOWS_BOT_LAUNCHER.md).
+
 > **0.2.24 ativado/conectado (28/10/2026):** revisão 2 do banco instalada e verificada. Não reaplicar as migrations `20261028190535`/`20261028192328`: foram registradas remotamente como `20261028195502`/`20261028195514`. Testes de publicação/arremate/encerramento no grupo “teste leilão” aprovados; sessão conectada agora prevalece sobre o sinalizador legado `registered=false`. [Estado e limites](../docs/agent/42_FULL_REVIEW_PHASE3_ACTIVATION.md).
 
 O Baileys continua rodando localmente no Windows. O uso diário não exige uma janela CMD aberta: `service.mjs` supervisiona o processo real do bot e o Windows Task Scheduler inicia o supervisor em segundo plano.

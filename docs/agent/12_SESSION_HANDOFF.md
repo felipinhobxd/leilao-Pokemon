@@ -1,4 +1,19 @@
+> Publicação autorizada e integração sobre main atual: [documento 47](47_GITHUB_RELEASE_AND_DATABASE_ALIGNMENT.md). 435 testes locais, dez suítes SQL e build aprovados. Auditoria de presença e retenção após encerramento alinhadas no banco; backup reconhecido pelo supervisor. Conferir CI/deploy no commit publicado. Entradas anteriores são histórico.
+
+> 12/12/2026, reparo ativo e backup confirmado: [46_BOUNDED_BACKUP_LIVE_REPAIR.md](46_BOUNDED_BACKUP_LIVE_REPAIR.md). Bot 0.2.27 conectado, votos reais processados e fila sem pendências; snapshot atômico de 131,8 MB enviado, confirmado e baixado para conferir integridade. Duas migrations específicas instaladas; 369 testes + nove suítes SQL e build aprovados. Site sem deploy nesta investigação. Entradas anteriores são histórico.
+
+> 12/12/2026, reparos adicionais: [45_BACKUP_AND_REPAIR_FOLLOWUP.md](45_BACKUP_AND_REPAIR_FOLLOWUP.md). Backup emergencial privado criado (22 tabelas/109.458 registros), limite/memória corrigidos, dependências sem alertas, build e 367 testes aprovados. Servidor Supabase ainda intermitente e SQL do plugin negado; limpeza continua protegida. Sem deploy do site.
+
+> 12/12/2026: investigação atual em [44_VOTE_RECEIVE_AND_SUPABASE_INVESTIGATION.md](44_VOTE_RECEIVE_AND_SUPABASE_INVESTIGATION.md). Backport de recepção de status do WhatsApp ativado; carga de sync reduzida e retries implícitos desativados. Supabase intermitente e backup sem confirmação; votos e arremate reais confirmados. Não reaplicar histórico nem repetir votos antigos automaticamente.
+
 # 12 — Handoff atual
+
+> 25/11/2026: entrega atual em [43_WINDOWS_BOT_LAUNCHER.md](43_WINDOWS_BOT_LAUNCHER.md).
+> `Iniciar Leilao Pokemon.bat` / `npm run start:bot`: só bot local, Vercel após
+> três confirmações de conexão, reutiliza supervisor novo aberto e recusa legado
+> sem matar processos. Bot **0.2.25 em disco**, instância antiga preservada.
+> Sem migration, mudança de credenciais, mensagem real ou push nesta rodada.
+> Primeira utilização exige encerrar a instância antiga para carregar o código novo.
 
 > Lista contínua — 28/10/2026: [39_CONTINUOUS_CARD_LISTS.md](39_CONTINUOUS_CARD_LISTS.md). Paginação de 12 itens removida de Cartas, Valores e Revisão. Busca/filtros/seleção/foco mantidos, renderização fora da tela adiada. 200 cartas validadas em desktop/celular; 171 testes raiz, 62 navegador, typecheck e build locais aprovados. Bot e banco inalterados; somente site local iniciado após build. CI do código `69bc51ef` e deploy aprovados. Entrega concluída. Entradas abaixo são histórico.
 

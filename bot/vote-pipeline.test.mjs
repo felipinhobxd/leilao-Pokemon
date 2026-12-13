@@ -359,12 +359,16 @@ test('vote diagnostic traces and identity details are disabled unless explicitly
     };
     vm.createContext(context);
     vm.runInContext(`${identityBlock}
-      logResolvedParticipant({ display_name: 'Pessoa' }, {
+      logResolvedParticipant({ key: { remoteJid: 'test@g.us' } }, { display_name: 'Pessoa' }, {
         aliases: ['123@lid', '5511999999999@s.whatsapp.net']
       });`, context);
     return logs;
   }
   assert.deepEqual(runIdentity({}), [], 'LID/phone details stay hidden in normal operation');
-  assert.equal(runIdentity({ BOT_VOTE_DEBUG: '1' }).length, 1,
-    'identity details remain available when debugging is explicitly enabled');
+  assert.deepEqual(runIdentity({ BOT_VOTE_DEBUG: '1' }), [],
+    'identity details stay hidden without a target group');
+  assert.deepEqual(runIdentity({ BOT_VOTE_DEBUG: '1', BOT_VOTE_DEBUG_GROUP_JID: 'other@g.us' }), [],
+    'identity details stay hidden for groups outside the diagnostic target');
+  assert.equal(runIdentity({ BOT_VOTE_DEBUG: '1', BOT_VOTE_DEBUG_GROUP_JID: 'test@g.us' }).length, 1,
+    'identity details are available only for the explicitly selected test group');
 });

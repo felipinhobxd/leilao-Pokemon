@@ -77,7 +77,19 @@ Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as depend
 
 ```sh
 if [ -f /home/container/.wispbyte/deploy.sh ]; then sh /home/container/.wispbyte/deploy.sh || exit 1; fi
-if [ -d /home/container/.git ] && [ "${AUTO_UPDATE:-0}" = "1" ]; then git -C /home/container pull --ff-only || exit 1; fi
+if [ -d /home/container/.git ] && [ "${WISPBYTE_SHALLOW_GIT:-0}" = "1" ]; then
+  git -C /home/container fetch --depth=1 origin main || exit 1
+  git -C /home/container reset --hard origin/main || exit 1
+  git -C /home/container reflog expire --expire=now --all || true
+  git -C /home/container gc --prune=now || true
+elif [ -d /home/container/.git ] && [ "${AUTO_UPDATE:-0}" = "1" ]; then
+  git -C /home/container pull --ff-only || exit 1
+fi
+
+# The Next.js panel is hosted on Vercel. These root-level artifacts are not
+# needed to run the WhatsApp bot; preserve bot/node_modules below.
+rm -rf /home/container/node_modules /home/container/.next /home/container/.npm
+
 cd /home/container/bot || exit 1
 LOCK_HASH="$(sha256sum package-lock.json | awk '{print $1}')" || exit 1
 if [ ! -d node_modules/@whiskeysockets/baileys ] || [ ! -f node_modules/.wispbyte-lock-hash ] || [ "$(cat node_modules/.wispbyte-lock-hash 2>/dev/null)" != "$LOCK_HASH" ]; then
@@ -95,7 +107,20 @@ fi
 exec /usr/local/bin/node --env-file=/home/container/.env service.mjs
 ```
 
-O hash do lockfile evita reinstalar dependências a cada reinício. Alterar `bot/package-lock.json` aciona `npm ci`. Se a VPS já contém uma instalação do painel, confira o espaço de `/home/container/node_modules` e `/home/container/.next` separadamente.
+O hash do lockfile evita reinstalar dependências a cada reinício. Alterar `bot/package-lock.json` aciona `npm ci`. O comando remove somente `/home/container/node_modules`, `/home/container/.next` e o cache antigo `/home/container/.npm`, pois o painel Next.js está na Vercel. Ele **não** remove `/home/container/bot/node_modules`, sessão, dados, fila persistente ou backups.
+
+Para reduzir o histórico Git do checkout da Wispbyte (o repositório contém aproximadamente 310 MB de objetos/histórico, embora os arquivos atuais versionados somem cerca de 2,5 MB), faça primeiro a limpeza dos arquivos grandes descrita abaixo e então configure `WISPBYTE_SHALLOW_GIT=1`. Na próxima inicialização, o comando transforma o checkout em shallow de um único commit da `main`, expira reflogs e executa `git gc`. Isso descarta o histórico antigo **somente da cópia local da VPS**; não altera o histórico do GitHub. O checkout passa a acompanhar a `main` e preserva `.env` e diretórios ignorados. Não ative essa opção se houver alterações locais versionadas que queira conservar.
+
+#### Limpeza manual após instalação antiga
+
+Depois de parar o servidor, os seguintes itens da raiz podem ser removidos se ainda existirem: `/home/container/core.7z` (arquivo de dump/diagnóstico, não faz parte do repositório; guarde-o fora da VPS se ainda precisar analisá-lo), `/home/container/node_modules`, `/home/container/.npm` e `/home/container/.next`. O comando de inicialização já limpa os três últimos automaticamente.
+
+**Nunca remova:** `/home/container/.env`, `/home/container/.wispbyte`, `/home/container/bot/node_modules`, `/home/container/bot/sessao`, `/home/container/bot/data`, `/home/container/bot/backups` ou `/home/container/bot/logs`. Também mantenha as pastas do checkout (`app`, `bot`, `lib`, `scripts`, `supabase`, etc.); o código versionado é pequeno e a exclusão manual pode quebrar atualizações por Git.
+
+Para conferir os tamanhos sem apagar nada, execute no console:
+```sh
+du -sh /home/container/.git /home/container/node_modules /home/container/.npm /home/container/bot/node_modules /home/container/bot/sessao /home/container/bot/data /home/container/bot/backups /home/container/bot/logs 2>/dev/null
+```
 
 Set `BOT_MEMORY_PROFILE=low`, `BOT_LOG_RETENTION_DAYS=2` and `BOT_BACKUP_KEEP=1` in `/home/container/.env`. Keep `BOT_BACKUP_CLOUD_KEEP=7` so the remote confirmed copies remain independent from the one local VPS copy.
 

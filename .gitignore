@@ -1,3 +1,4 @@
+.npm/
 node_modules
 .next
 out
@@ -22,3 +23,8 @@ test-results/
 supabase/.temp/
 
 recovery-packages/
+
+# Dumps and large diagnostic archives must stay out of the VPS checkout.
+/core
+/core.*
+/core*.7z

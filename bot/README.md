@@ -73,10 +73,9 @@ de cobertura, prazos e avisos pendentes.
 
 ### Startup command da Wispbyte
 
-Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as dependências de `bot/`. Para envio manual, execute `node scripts/package-whatsapp-bot.mjs` na raiz do checkout. Envie as pastas `bot/` e `lib/` do caminho exibido para `/home/container/`, junto da configuração e dos dados já presentes na VPS. Para o envio manual, copie o comando de inicialização a partir de `cd /home/container/bot`. As duas primeiras linhas atendem instalações vinculadas ao Git.
+Como o painel Next.js fica na Vercel, a Wispbyte deve instalar somente as dependências de `bot/`. **Não execute `/home/container/.wispbyte/deploy.sh` no comando do bot:** nessa hospedagem ele pode iniciar `npm run build` da aplicação Next.js na raiz, que não é necessária para o worker do WhatsApp e pode exceder os recursos do VPS. Para envio manual, execute `node scripts/package-whatsapp-bot.mjs` na raiz do checkout e envie as pastas `bot/` e `lib/` para `/home/container/`, preservando a configuração e os dados já existentes.
 
 ```sh
-if [ -f /home/container/.wispbyte/deploy.sh ]; then sh /home/container/.wispbyte/deploy.sh || exit 1; fi
 if [ -d /home/container/.git ] && [ "${WISPBYTE_SHALLOW_GIT:-0}" = "1" ]; then
   git -C /home/container fetch --depth=1 origin main || exit 1
   git -C /home/container reset --hard origin/main || exit 1
@@ -107,7 +106,7 @@ fi
 exec /usr/local/bin/node --env-file=/home/container/.env service.mjs
 ```
 
-O hash do lockfile evita reinstalar dependências a cada reinício. Alterar `bot/package-lock.json` aciona `npm ci`. O comando remove somente `/home/container/node_modules`, `/home/container/.next` e o cache antigo `/home/container/.npm`, pois o painel Next.js está na Vercel. Ele **não** remove `/home/container/bot/node_modules`, sessão, dados, fila persistente ou backups.
+O hash do lockfile evita reinstalar dependências a cada reinício. O comando não chama o script de deploy da Wispbyte e não executa `next build`; o painel permanece hospedado na Vercel. Alterar `bot/package-lock.json` aciona `npm ci`. O comando remove somente `/home/container/node_modules`, `/home/container/.next` e o cache antigo `/home/container/.npm`, pois o painel Next.js está na Vercel. Ele **não** remove `/home/container/bot/node_modules`, sessão, dados, fila persistente ou backups.
 
 Para reduzir o histórico Git do checkout da Wispbyte (o repositório contém aproximadamente 310 MB de objetos/histórico, embora os arquivos atuais versionados somem cerca de 2,5 MB), faça primeiro a limpeza dos arquivos grandes descrita abaixo e então configure `WISPBYTE_SHALLOW_GIT=1`. Na próxima inicialização, o comando transforma o checkout em shallow de um único commit da `main`, expira reflogs e executa `git gc`. Isso descarta o histórico antigo **somente da cópia local da VPS**; não altera o histórico do GitHub. O checkout passa a acompanhar a `main` e preserva `.env` e diretórios ignorados. Não ative essa opção se houver alterações locais versionadas que queira conservar.
 
